@@ -1,4 +1,6 @@
 #pragma once
+#include "ps3compat.h" /* first: it decides what the toolkit's 64-bit names are called */
+#include <stdio.h>
 /* The PS3 toolchain's libstdc++ is built without gthreads, so <mutex> has no std::mutex.
  * CoopNet only needs lock() and unlock() under std::lock_guard: give it one on lv2 mutexes
  * (through the pthread stand-in). Declared before <mutex>, which then leaves the name alone. */

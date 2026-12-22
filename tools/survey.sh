@@ -13,7 +13,7 @@ LIM="-DLLONG_MAX=__LONG_LONG_MAX__ -DLLONG_MIN=-__LONG_LONG_MAX__-1LL -DULLONG_M
 DEF="-DGEKKO -DTARGET_PC -DVERSION_GMSE01 -DBUILD_VERSION=2 -DNDEBUG=1 -DTARGET_PS3=1"
 BASE="-O2 -mcpu=cell -mminimal-toc -fno-strict-aliasing -fwrapv -fsigned-char -ffp-contract=off -fno-stack-protector"
 export GAME="$BASE -w $SJIS -include $P/src/port_compat.h -I$P/platform/gx/port_include -I$P/platform/gx/include -I$P/src/port_include $PI $DI -I$P/src -I$P/sdk/include $DEF $LIM"
-export PLAT="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$P/platform -I$P/platform/mods/include -I$P/ext -I$P/sdk/include -I$P/src -I$P/src/port_include $DI -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF -DSMS_AUDIO_DSP_HLE=1 $LIM"
+export PLAT="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$P/platform -I$P/platform/gx/include -I$P/platform/mods/include -I$P/ext -I$P/sdk/include -I$P/src -I$P/src/port_include $DI -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF -DSMS_AUDIO_DSP_HLE=1 $LIM"
 export GX="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$P/platform/gx/include -I$P/platform/gx/src -I$P/platform/gx/port_include -I$P/src/port_include -I$D/include -I$D/libs/dolphin/include -I$P/src -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF $LIM"
 { sed 's/^/game /' "$O/game.txt"
   for f in menu_draw savestate_menu settings_menu pause_tracker pause_quit radar; do echo "game c++ 0 $P/src/$f.cpp src/$f.cpp"; done
@@ -35,5 +35,6 @@ for k in game plat gx; do echo "== $k: $(grep -c "^OK $k " "$O/result") of $(gre
 for k in game plat gx; do echo "== $k: first error in each failing file, grouped"
   grep "^FAIL $k " "$O/result" | while read -r _ _ f; do grep -m1 -E "error:|Error:" "$O/o/$k-${f//\//_}.err" | sed -E 's/^[^ ]+: //'; done | sort | uniq -c | sort -rn | head -40; done
 echo "== failing files"; grep ^FAIL "$O/result" | sort | head -150
+echo "== every error, counted"; cat "$O"/o/*.err | grep -oE "(fatal )?error: .*" | sort | uniq -c | sort -rn | head -60
 for k in game plat gx; do "$PS3DEV"/ppu/bin/ppu-size "$O"/o/$k-*.o | awk -v k=$k 'NR>1{t+=$1;d+=$2;b+=$3} END{printf "== %s: code %.1f MB, data %.1f MB, zeroed %.1f MB\n",k,t/1e6,d/1e6,b/1e6}'; done
 exit 0
