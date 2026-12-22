@@ -53,7 +53,7 @@ exit 0
 fi
 n=$(ls "$O"/o/*.o | wc -l); echo "== $n objects for $(wc -l < "$O/files") files"
 ls "$O"/o/*.o > "$O/objs"
-"$PS3DEV"/ppu/bin/ppu-g++ -mcpu=cell -mhard-float -Wl,--wrap=fopen -Wl,-Map,"$O/sunshine.map" -Wl,--defsym=lbl_80004600=0x80004600 -o "$R/sunshine.elf" @"$O/objs" \
+"$PS3DEV"/ppu/bin/ppu-g++ -mcpu=cell -mhard-float -Wl,--wrap=fopen -Wl,--wrap=rename -Wl,-Map,"$O/sunshine.map" -Wl,--defsym=lbl_80004600=0x80004600 -o "$R/sunshine.elf" @"$O/objs" \
   -L"$PSL1GHT/ppu/lib" -L"$PS3DEV/portlibs/ppu/lib" -lrsx -lgcm_sys -lio -laudio -lnetctl -lnet -lsysmodule -lsysutil -lz -lrt -llv2 -lm > "$O/link.log" 2>&1
 rc=$?
 grep -oE "undefined reference to .*|cannot find .*|relocation truncated.*|multiple definition of [^;]*" "$O/link.log" | sort | uniq -c | sort -rn > "$O/missing.txt"
