@@ -28,6 +28,7 @@ edit('src/port_compat.h',
      ('return __builtin_bswap32(v); }', 'return v; }'),
      ('#include <wchar.h>\n', '#include <wchar.h>\n#include <time.h>\n#ifndef CLOCK_MONOTONIC\n#define CLOCK_REALTIME 1\n#define CLOCK_MONOTONIC 4\n#endif\n'
       '#ifdef __cplusplus\nextern "C"\n#endif\nint clock_gettime(clockid_t clk, struct timespec* ts);\n'))
+edit('platform/misc/endian.cpp', ('__builtin_bswap64(m)', 'm'))
 edit('platform/endian/endian_util.h',
      ('return (u16)((v >> 8) | (v << 8)); }', 'return v; }'),
      ('return __builtin_bswap32(v); }', 'return v; }'))
@@ -81,4 +82,26 @@ s, a = re.subn(r'tmp\[i\] = \(\(const u8\*\)p\)\[o \+ width - 1 - i\];', 'tmp[i]
 s, b = re.subn(r'(static void port_swap_in_place\(void\* p, int size, int width\)\n\{\n)', r'\1\treturn; /* PS3 */\n', s)
 if (a, b) != (1, 1): sys.exit('FlagManager.cpp: save data')
 open(fm, 'w', encoding='utf-8', errors='surrogateescape').write(s)
-print('port patched for PS3')
+# Numbers in the game's files are in the console's order, which is the PS3's too: the port turns them around by hand here
+def game(path, *pairs):
+    q = out + '/patched/' + path
+    t = open(q, encoding='utf-8', errors='surrogateescape').read()
+    for old, new, n in pairs:
+        if t.count(old) != n: sys.exit('%s: %d matches, not %d, for %r' % (path, t.count(old), n, old))
+        t = t.replace(old, new)
+    open(q, 'w', encoding='utf-8', errors='surrogateescape').write(t)
+game('libs/JSystem/include/JSystem/JSupport/JSUInputStream.hpp',
+     ('static void swapBE(void* buf, s32 size)\n\t{\n', 'static void swapBE(void* buf, s32 size)\n\t{\n\t\treturn; /* PS3 */\n', 1))
+game('src/System/ParamInst.cpp', ('i < w / 2; i++', 'i < 0; i++', 1))
+game('include/Strategic/spcinterp.hpp', *[('src[sizeof(%s) - 1 - i]' % t, 'src[i]', 1) for t in ('f32', 's32', 'u32')])
+left = []
+# Nothing may turn bytes around that this script does not know of
+for top in (out + '/patched', P + '/platform', P + '/src'):
+    for d, _, names in os.walk(top):
+        for n in names:
+            if not n.endswith(('.c', '.cpp', '.h', '.hpp', '.inc')): continue
+            q = os.path.join(d, n)
+            for i, l in enumerate(open(q, encoding='utf-8', errors='surrogateescape'), 1):
+                if re.search(r'__builtin_bswap|(size|width|\bw|\)) - 1 - i\]', l): left.append('%s:%d: %s' % (q[len(out) + 1:], i, l.strip()))
+print('port patched for PS3; byte swaps left:', len(left)); print('\n'.join(left))
+
