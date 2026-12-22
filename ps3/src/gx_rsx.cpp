@@ -613,6 +613,7 @@ static void scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     state(NV40TCL_SCISSOR_HORIZ + 4, h << 16 | y);
 }
 
+static uint32_t s_frontFace = 0x900;  // the value that makes what is clockwise on the screen a front (findFront)
 static bool applyState() {  // false: nothing of it can be seen
     const uint32_t tl = g.bp[BP_SCISSOR_TL], br = g.bp[BP_SCISSOR_BR];
     const int x0 = std::max(0, int((tl >> 12) & 0x7FF) - 342), y0 = std::max(0, int(tl & 0x7FF) - 342);
@@ -626,7 +627,10 @@ static bool applyState() {  // false: nothing of it can be seen
     const uint32_t cull = (g.bp[BP_GENMODE] >> 14) & 3;
     const bool culls = cull && s_class == PRIM_TRIS && !s_widened;
     state(NV40TCL_CULL_FACE_ENABLE, culls);
-    if (culls) state(NV40TCL_CULL_FACE, cull == 1 ? 0x405 : cull == 2 ? 0x404 : 0x408);
+    if (culls) {
+        rsx_reg(NV40TCL_FRONT_FACE, s_frontFace);
+        state(NV40TCL_CULL_FACE, cull == 1 ? 0x405 : cull == 2 ? 0x404 : 0x408);
+    }
 
     const uint32_t z = g.bp[BP_ZMODE];
     state(NV40TCL_DEPTH_TEST_ENABLE, z & 1);
@@ -1069,6 +1073,26 @@ void executeCopy(uint32_t ctrl) {
     countFrame();
 }
 
+// Draws a clockwise square with its back left out, to see which of the two settings shows it
+static void findFront() {
+    blit(s_flatFp, false, false, 0, 0, 64, 64, 0, 0, 64, 64, EFB_W, EFB_H);
+    state(NV40TCL_DEPTH_TEST_ENABLE, 1);  // pixels are counted by the depth test
+    state(NV40TCL_DEPTH_FUNC, 0x207);
+    state(NV40TCL_CULL_FACE_ENABLE, 1);
+    state(NV40TCL_CULL_FACE, 0x405);
+    uint32_t seen[2];
+    for (uint32_t i = 0; i < 2; i++) {
+        rsx_reg(NV40TCL_FRONT_FACE, 0x900 + i);
+        rsx_count();
+        rsx_reg(NV40TCL_BEGIN_END, 8);
+        rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
+        rsx_reg(NV40TCL_BEGIN_END, 0);
+        seen[i] = rsx_counted();
+    }
+    if (!seen[0] && seen[1]) s_frontFace = 0x901;
+    port_log("[gx] a clockwise square: %u pixels as 900, %u as 901; fronts are %x\n", seen[0], seen[1], s_frontFace);
+}
+
 static bool start() {
     if (!rsx_open()) return false;
     void* arena;
@@ -1093,7 +1117,6 @@ static bool start() {
     rsx_cmd(NV40TCL_DEPTH_RANGE, 2);
     rsx_word(bits(0.0f));
     rsx_word(bits(1.0f));
-    state(NV40TCL_FRONT_FACE, 0x900);  // clockwise
     state(NV40TCL_SHADE_MODEL, 0x1D01);
     state(NV40TCL_MRT_COLOR_MASK, 0);
     state(NV40TCL_ALPHA_TEST_ENABLE, 0);
@@ -1104,6 +1127,7 @@ static bool start() {
     state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0);
     state(NV40TCL_CLIP_PLANE_ENABLE, 0);
     for (int i = 0; i < 16; i++) { state(NV40TCL_VTXFMT(i), 2); state(NV40TCL_VTXBUF_ADDRESS(i), 0); }
+    findFront();
     clearRect(0, 0, EFB_W, EFB_H, 0xFF000000, 0xFFFFFF, 0xF3);
     return true;
 }
