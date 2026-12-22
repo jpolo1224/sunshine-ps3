@@ -23,9 +23,11 @@ export PS3="$BASE -w -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3
   (cd "$P"; ls ext/core/port_ext.cpp ext/*/game/*.cpp) | while read -r f; do echo "game c++ 0 $P/$f $f"; done
   echo "game c 0 $D/libs/dolphin/src/pad/Padclamp.c libs/dolphin/src/pad/Padclamp.c"
   cd "$P"; { find platform -name '*.c' -o -name '*.cpp'; ls ext/*/{net,sync,host}/*.cpp 2>/dev/null; } | grep -vE '/tests?/|/tools/|third_party|mods/eclipse|windows|platform/gx/' | sort | while read -r f; do case $f in *.c) echo "plat c 0 $P/$f $f";; *) echo "plat c++ 0 $P/$f $f";; esac; done
-grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_loader|gx_(glthread|hdr|hires|overlay|platform|render|shader|texture|mod_layer)' | sed 's,^,platform/gx/,' | while read -r f; do echo "gx c++ 0 $P/$f $f"; done
+grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_loader|gx_(cheat_menu|warp_menu|quit_prompt|savestate_overlay|ext_overlay|autosave_overlay|coop_overlay|glthread|hdr|hires|overlay|platform|render|shader|texture|mod_layer)' | sed 's,^,platform/gx/,' | while read -r f; do echo "gx c++ 0 $P/$f $f"; done
   for f in Base Geometry Light Pixel Tev Transform; do echo "gd c 0 $D/libs/dolphin/src/gd/GD$f.c gd/GD$f.c"; done
-  ls "$R"/ps3/src/*.cpp | while read -r f; do case $f in */ps3_*) k=ps3;; *) k=plat;; esac; echo "$k c++ 0 $f ps3/$(basename "$f")"; done
+  for f in THPDec THPAudio; do echo "game c 0 $O/patched/libs/dolphin/src/thp/$f.c thp/$f.c"; done
+  echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"
+  ls "$R"/ps3/src/*.cpp | while read -r f; do case $f in */ps3_*) k=ps3;; */gx_*) k=gx;; *) k=plat;; esac; echo "$k c++ 0 $f ps3/$(basename "$f")"; done
   echo "ps3 c 0 $R/ps3/compat/ps3compat.c ps3/ps3compat.c"
 } > "$O/files"
 wc -l < "$O/files"
@@ -50,7 +52,7 @@ exit 0
 fi
 n=$(ls "$O"/o/*.o | wc -l); echo "== $n objects for $(wc -l < "$O/files") files"
 ls "$O"/o/*.o > "$O/objs"
-"$PS3DEV"/ppu/bin/ppu-g++ -mcpu=cell -mhard-float -Wl,-Map,"$O/sunshine.map" -Wl,--defsym=lbl_80004600=0x80004600 -o "$R/sunshine.elf" @"$O/objs" \
+"$PS3DEV"/ppu/bin/ppu-g++ -mcpu=cell -mhard-float -Wl,--wrap=fopen -Wl,-Map,"$O/sunshine.map" -Wl,--defsym=lbl_80004600=0x80004600 -o "$R/sunshine.elf" @"$O/objs" \
   -L"$PSL1GHT/ppu/lib" -L"$PS3DEV/portlibs/ppu/lib" -lrsx -lgcm_sys -lio -laudio -lnetctl -lnet -lsysmodule -lsysutil -lz -lrt -llv2 -lm > "$O/link.log" 2>&1
 rc=$?
 grep -oE "undefined reference to .*|cannot find .*|relocation truncated.*|multiple definition of [^;]*" "$O/link.log" | sort | uniq -c | sort -rn > "$O/missing.txt"

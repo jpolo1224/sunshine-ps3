@@ -15,7 +15,7 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 extern void SMS_main(void);
 extern "C" void port_init(int argc, char** argv);
 extern "C" void port_log(const char* fmt, ...);
-extern "C" int port_setenv(const char* name, const char* value, int overwrite);
+int port_setenv(const char* name, const char* value, int overwrite);
 
 #define USRDIR "/dev_hdd0/game/SMSPS3001/USRDIR"
 

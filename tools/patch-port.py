@@ -25,7 +25,9 @@ def cut(f, start, end, new):
 # Byte order: the disc's data is already the PS3's. port_be16/32 build the value from bytes, right on both.
 edit('src/port_compat.h',
      ('return (u16)((v >> 8) | (v << 8)); }', 'return v; }'),
-     ('return __builtin_bswap32(v); }', 'return v; }'))
+     ('return __builtin_bswap32(v); }', 'return v; }'),
+     ('#include <wchar.h>\n', '#include <wchar.h>\n#include <time.h>\n#ifndef CLOCK_MONOTONIC\n#define CLOCK_REALTIME 1\n#define CLOCK_MONOTONIC 4\n#endif\n'
+      '#ifdef __cplusplus\nextern "C"\n#endif\nint clock_gettime(clockid_t clk, struct timespec* ts);\n'))
 edit('platform/endian/endian_util.h',
      ('return (u16)((v >> 8) | (v << 8)); }', 'return v; }'),
      ('return __builtin_bswap32(v); }', 'return v; }'))
