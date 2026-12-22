@@ -39,9 +39,6 @@ bool hdrActive() { return false; }
 bool hdrEnable() { return false; }
 void hdrDisable() {}
 bool hdrCanEnable() { return false; }
-bool hiresActive() { return false; }
-void hiresSetActive(bool) {}
-bool hiresHasPack() { return false; }
 int hiresLoadMode() { return 0; }
 void hiresSetLoadMode(int) {}
 bool shaderWarmupAvailable() { return false; }

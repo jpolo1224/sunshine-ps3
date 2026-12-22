@@ -4,6 +4,7 @@
 #include <cstring>
 #include <malloc.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <lv2/process.h>
 #include <rsx/rsx.h>
 #include <sysutil/video.h>
@@ -114,15 +115,25 @@ static bool set_mode() {
     return false;
 }
 
+// The toolkit does not say how much is left
+static std::unordered_map<void*, uint32_t> s_sizes;
+static uint32_t s_used, s_total;
+uint32_t rsx_left() { return s_used < s_total ? s_total - s_used : 0; }
+
 void* rsx_alloc(uint32_t bytes, uint32_t* offset) {
     void* p = rsxMemalign(128, bytes);
     if (!p) return NULL;
+    s_used += s_sizes[p] = (bytes + 127) & ~127u;
     u32 o;
     rsxAddressToOffset(p, &o);
     *offset = o;
     return p;
 }
-void rsx_free(void* p) { rsxFree(p); }
+void rsx_free(void* p) {
+    auto it = s_sizes.find(p);
+    if (it != s_sizes.end()) { s_used -= it->second; s_sizes.erase(it); }
+    rsxFree(p);
+}
 
 bool rsx_open() {
     void* host = memalign(1 << 20, HOST_BYTES);
@@ -130,6 +141,9 @@ bool rsx_open() {
     s_host = (uint8_t*)host;
     rsxInit(&s_ctx, LIBRARY_BYTES, HOST_BYTES, host);
     if (!s_ctx) return false;
+    gcmConfiguration config;
+    gcmGetConfiguration(&config);
+    s_total = config.localSize;
     for (int i = 0; i < SEGMENTS; i++) {
         s_segment[i] = (uint32_t*)((uint8_t*)host + SEGMENT_START + i * SEGMENT_BYTES);
         u32 o;

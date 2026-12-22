@@ -25,6 +25,7 @@ const uint8_t* rsx_bring_back(uint32_t from, uint32_t pitch, uint32_t w, uint32_
 // Graphics memory
 void* rsx_alloc(uint32_t bytes, uint32_t* offset);
 void rsx_free(void* p);
+uint32_t rsx_left();                         // bytes nobody has asked for yet
 // This frame's part of a buffer that starts over every other frame. reserve() first, once per draw: when there is
 // no room it waits for the RSX and starts over, and the generation changes: what was put there before is gone.
 bool rsx_ring_reserve(uint32_t bytes);

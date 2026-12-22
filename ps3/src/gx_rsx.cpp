@@ -10,6 +10,7 @@
 #include <rsx/nv40.h>
 #include "gx_internal.h"
 #include "gx_tev.h"
+#include "ps3_packs.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
@@ -218,6 +219,7 @@ struct TexEntry {
     uint32_t gen = 0, clock = 0, frame = 0, drawn = 0, bytes = 0;
     bool hashAlways = false;
     bool effect = false;  // its smaller levels are pictures of their own
+    int hd = -1;          // the texture pack's picture for it
 };
 struct Copy { void* data; TexView view; int w, h; uint32_t offset, pitch, clock, bytes; bool outside; uint64_t mark; };
 // Writes are only known of in the game's 64 MB. What is copied to the program's own memory, as the screen wipes do, is
@@ -253,9 +255,36 @@ static void freeOld(bool all) {
 }
 static void retire(void* p) { if (p) s_old.emplace_back(p, g_displayFrames); }
 
+// ---- the texture pack's pictures, by their number in it. The original is drawn until one is there, and again when its
+// memory is needed for something else.
+struct Hd { void* data = nullptr; TexView view; uint32_t drawn = 0, bytes = 0, again = 0; uint8_t scale = 0; bool asked = false, useless = false; };
+static std::vector<Hd> s_hd;
+static bool s_hdOn = true, s_hdFull;
+static uint32_t s_hdCount, s_hdBytes;
+enum { HD_LEAVES = 24 << 20 };  // of graphics memory, for what the game itself loads
+static void dropHd(Hd& h) {
+    retire(h.data);
+    h.data = nullptr;
+    h.again = g_displayFrames + 600;
+    s_hdCount--;
+    s_hdBytes -= h.bytes;
+}
+static bool dropHdUnused(uint32_t age) {
+    bool any = false;
+    for (Hd& h : s_hd) if (h.data && g_displayFrames - h.drawn >= age) { dropHd(h); any = true; }
+    return any;
+}
+
 static void* textureRoom(uint32_t bytes, uint32_t* offset) {
     void* p = rsx_alloc(bytes, offset);
     if (p) return p;
+    for (uint32_t age : {600u, 60u, 4u, 1u}) {  // never what this frame has drawn with
+        if (!dropHdUnused(age)) continue;
+        s_texChanged = true;
+        rsx_finish();
+        freeOld(true);
+        if ((p = rsx_alloc(bytes, offset))) return p;
+    }
     // what was drawn longest ago goes, down to what this frame uses
     for (uint32_t age : {600u, 60u, 4u}) {
         for (auto it = s_textures.begin(); it != s_textures.end();) {
@@ -409,6 +438,88 @@ static void bindSampled(int unit, const TexView& v, uint32_t mode0, uint32_t mod
                mag << 24 | min << 16 | CONV | bias);
 }
 
+// A picture of the pack: the smaller levels start as much later as it is larger, and one without any gets those down to the
+// original's size, which keeps it from shimmering
+static void bindHd(int unit, Hd& h, uint32_t mode0, uint32_t mode1, uint32_t levels) {
+    static const uint8_t wrap[4] = {3, 1, 2, 1};
+    const uint32_t mag = (mode0 >> 4) & 1 ? 2 : 1, mf = (mode0 >> 5) & 7, lin = mf >> 2, mip = mf & 3, have = (h.view.format >> 16) & 15;
+    uint32_t min = lin ? 2 : 1, minLod = 0, maxLod = 0, bias = 0;
+    h.drawn = g_displayFrames;
+    if (have > 1) {
+        maxLod = h.scale << 8;
+        if (levels > 1 && mip) {
+            min = mip == 1 ? (lin ? 4 : 3) : (lin ? 6 : 5);
+            minLod = (mode1 & 0xFF) << 4;
+            maxLod += std::min(((mode1 >> 8) & 0xFF) << 4, (levels - 1) << 8);
+            bias = uint32_t(int8_t((mode0 >> 9) & 0xFF) * 8) & 0x1FFF;
+        } else if (h.scale) min = lin ? 6 : 3;
+        maxLod = std::min(maxLod, (have - 1) << 8);
+    }
+    setTexture(unit, h.view, wrap[mode0 & 3] | wrap[(mode0 >> 2) & 3] << 8 | 3 << 16, TEX_ON | minLod << 19 | maxLod << 7 | (lin ? aniso() : 0),
+               mag << 24 | min << 16 | CONV | bias);
+}
+// Asks for the picture of a texture that is drawn, with how much of each of the original's levels is not see-through
+static void askHd(Hd& h, int id, const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t hh, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
+    float shown[11];
+    int n = 0;
+    static std::vector<uint8_t> px;
+    for (uint32_t l = 0; levels > 1 && l < levels; l++) {
+        const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, hh >> l);
+        px.resize(size_t(lw) * lh * 4);
+        decodeTexture(src, fmt, lw, lh, tlut, tlutFmt, px.data());
+        uint32_t some = 0;
+        for (size_t i = 3; i < px.size(); i += 4) some += px[i] >= 128;
+        shown[n++] = float(some) / (lw * lh);
+        src += texLevelBytes(fmt, lw, lh);
+    }
+    h.asked = true;
+    h.scale = 0;
+    h.view.size0 = w << 16 | hh;  // the original's size, until it is there
+    packs_ask(id, shown, n);
+}
+// Those that have been read, up to 2 MB a frame
+static void takeHd() {
+    HdPicture p;
+    for (uint32_t bytes = 0; bytes < 2u << 20 && packs_next(&p); packs_done(&p)) {
+        Hd& h = s_hd[size_t(p.id)];
+        const uint32_t w = h.view.size0 >> 16, hh = h.view.size0 & 0xFFFF;
+        h.asked = false;
+        if (!p.data) { h.useless = true; continue; }
+        if (!s_hdOn) continue;
+        if (rsx_left() < p.bytes + HD_LEAVES) dropHdUnused(300);  // there from the next one on
+        uint32_t offset;
+        void* to = rsx_left() < p.bytes + HD_LEAVES ? nullptr : rsx_alloc(p.bytes, &offset);
+        if (!to) {
+            h.again = g_displayFrames + 600;
+            if (!s_hdFull) port_log("[hd] no more room: %u pictures, %u KB, %u KB left\n", s_hdCount, s_hdBytes >> 10, rsx_left() >> 10);
+            s_hdFull = true;
+            continue;
+        }
+        memcpy(to, p.data, p.bytes);
+        while (uint32_t(w << (h.scale + 1)) <= p.w && uint32_t(hh << (h.scale + 1)) <= p.h) h.scale++;
+        h.data = to;
+        h.bytes = p.bytes;
+        h.drawn = g_displayFrames;
+        const uint32_t format = (p.dxt5 ? 0x88 : 0x86) | (p.linear ? 0x20 : 0);
+        h.view = makeView(offset, format, p.levels, p.w, p.h, p.linear ? (p.w + 3) / 4 * (p.dxt5 ? 16 : 8) : 0);
+        s_hdCount++;
+        s_hdBytes += p.bytes;
+        s_texChanged = true;
+        bytes += p.bytes;
+    }
+}
+bool hiresHasPack() { return !s_hd.empty(); }
+bool hiresActive() { return s_hdOn && !s_hd.empty(); }
+void hiresSetActive(bool on) {
+    if (on == s_hdOn) return;
+    flushBatch();
+    s_hdOn = on;
+    s_hdFull = false;
+    if (!on) dropHdUnused(0);
+    for (Hd& h : s_hd) h.again = 0;
+    s_texChanged = true;
+}
+
 static uint32_t aniso() { return s_aniso >= 16 ? 7 << 4 : s_aniso >= 8 ? 4 << 4 : s_aniso >= 4 ? 2 << 4 : s_aniso >= 2 ? 1 << 4 : 0; }
 
 static void bindMap(int map, float* outW, float* outH) {
@@ -460,11 +571,21 @@ static void bindMap(int map, float* outW, float* outH) {
         e.gen = s_gen;
     }
     e.drawn = g_displayFrames;
+    const bool changed = fresh;
     if (fresh && !upload(e, ptr, fmt, w, h, levels, tlut, key.tlutFmt)) {
         static uint32_t said;
         if (said++ < 20) port_log("[gx] no room for a %ux%u texture\n", w, h);
         bindSampled(map, s_white, mode0, 0, 1);
         return;
+    }
+    if (!s_hd.empty()) {
+        // one whose levels are pictures of their own stays the game's: the pack has only its first
+        if (changed) e.hd = e.effect ? -1 : packs_find(ptr, texLevelBytes(fmt, w, h), fmt, w, h, levels > 1, tlut, tlutBytes);
+        if (s_hdOn && e.hd >= 0) {
+            Hd& hd = s_hd[size_t(e.hd)];
+            if (hd.data) { bindHd(map, hd, mode0, mode1, levels); return; }
+            if (!hd.asked && !hd.useless && g_displayFrames >= hd.again) askHd(hd, e.hd, ptr, fmt, w, h, levels, tlut, key.tlutFmt);
+        }
     }
     bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15, e.effect);
 }
@@ -1349,9 +1470,9 @@ static void countFrame() {
     s_frameDraws = s_frameVertices = s_frameCopies = 0;
     if (g_displayFrames > 5 && g_displayFrames % 300) return;
     const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 300 ? 295 : 300) : 1;
-    port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u KB free\n",
+    port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
              g_displayFrames, draws / n, vertices / n, copies / n, unsigned(s_vps.size()), unsigned(s_fps.size()),
-             unsigned(s_textures.size()), s_uploads, s_dropped, ps3_free_kb());
+             unsigned(s_textures.size()), s_uploads, s_dropped, s_hdCount, s_hdBytes >> 10, ps3_free_kb(), rsx_left() >> 10);
     draws = vertices = copies = 0;
 }
 
@@ -1383,6 +1504,7 @@ void executeCopy(uint32_t ctrl) {
     if (!disp) return;
     g_displayFrames++;
     freeOld(false);
+    if (!s_hd.empty()) takeHd();
     countFrame();
     if (g_displayFrames == 3) ps3_settings_load();
 }
@@ -1551,7 +1673,8 @@ int GXPC_InitAuto(float) {
     gx::resetState();
     if (!gx::start()) { port_log("[gx] the RSX could not be set up\n"); return 0; }
     gx::s_ready = true;
-    port_log("[gx] ready, %u KB free\n", ps3_free_kb());
+    gx::s_hd.resize(size_t(packs_open("/dev_hdd0/game/SMSPS3001/USRDIR/textures")));
+    port_log("[gx] ready, %u KB free, %u KB of graphics memory\n", ps3_free_kb(), rsx_left() >> 10);
     return 1;
 }
 uint32_t GXPC_FrameCount(void) { return gx::g_displayFrames; }

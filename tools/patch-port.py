@@ -101,12 +101,13 @@ edit('platform/misc/port_settings.cpp',
         "graphicsPreset", "sharpen", "fsrMode", "fullscreen", "fullscreenMode",
         "exclusiveResolution", "display", "colorSpace", "gameGamma", "displayGamma", "vsync", "overlay", "mouseCamera", "rawMouse",
         "closeCameraMouse", "mouseSensitivity", "fluddTrigger", "softTrigger", "preciseTimer", "specialShines", "promptPad",
-        "textures", "textureLoading", "shaderWarmup", "mpCollision"};
+        "textureLoading", "shaderWarmup", "mpCollision"};
     static const struct { const char *id, *name, *hint; } kSaid[] = {
         {"resolution", nullptr, "HD draws a sharper picture. Native is the GameCube's own."},
         {"msaa", nullptr, "Smooths the edges of shapes. 4x is smoother, 2x is lighter."},
         {"fxaa", nullptr, "Smooths every jagged edge, fences too, and softens the picture a little."},
         {"anisotropic", "Texture Filtering", "Keeps textures sharp at a slant, such as the ground ahead of Mario."},
+        {"textures", nullptr, "Sharper pictures, from the pack in the textures folder. They need graphics memory."},
         {"presentFilter", "Upscaler", "How the picture is enlarged to the screen. Sharp keeps its pixels crisp."},
         {"aspect", nullptr, "Keep the picture's shape, or stretch it over the whole screen."},
         {"frameRate", nullptr, "Gameplay frames per second, from the next area."},
