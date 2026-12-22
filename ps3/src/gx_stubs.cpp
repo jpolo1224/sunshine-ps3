@@ -44,8 +44,6 @@ float platformFsrScale(int) { return 0; }
 
 uint32_t peekColor(int, int) { return 0; }
 uint32_t peekZ(int, int) { return 0xFFFFFF; }
-void pixMetricClear() {}
-uint32_t pixMetricRead() { return 0; }
 
 HdrLook hdrLook() { return HdrLook(); }
 void hdrSetLook(const HdrLook&) {}
@@ -75,7 +73,6 @@ extern "C" {
 float GXPC_GetWidescreen(void) { return 1.0f; }
 void GXPC_SetStretch2D(int) {}
 void GXPC_SetWide2D(int) {}
-void GXPC_SetNativeCopy(const void*, int, int) {}
 void GXPC_SetHud(int) {}
 void GXPC_HudPaneBegin(float, float) {}
 void GXPC_HudPaneEnd(void) {}

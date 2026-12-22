@@ -14,6 +14,7 @@ static uint32_t rnd(uint32_t n) { return rng() % n; }
 static float rf(float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000.0f; }
 
 struct FpIn { V4 in[16]; V4 tex[8]; V4 num[FC_COUNT]; };
+static float (*s_sample)(float u, float v);  // instead of the fixed texture colours
 static bool runFp(const FpCode& code, const FpIn& e, float out[4]) {  // false: discarded
     std::vector<uint32_t> w = code.words;
     for (auto& p : code.patches) for (int i = 0; i < 4; i++) { uint32_t b; memcpy(&b, &e.num[p.id][i], 4); w[p.word + i] = halves(b); }
@@ -46,7 +47,7 @@ static bool runFp(const FpCode& code, const FpIn& e, float out[4]) {  // false: 
             case 13: o[k] = a[k] > b[k]; break; case 14: o[k] = a[k] != b[k]; break; case 15: o[k] = a[k] == b[k]; break;
             case 16: o[k] = a[k] - floorf(a[k]); break; case 17: o[k] = floorf(a[k]); break;
             case 0x12: { bool kill = false; for (float x : cc) kill |= x <= 0; if (kill) return false; } break;
-            case 0x17: case 0x18: o[k] = e.tex[unit][k]; break;
+            case 0x17: case 0x18: o[k] = s_sample ? s_sample(a[0], a[1]) : e.tex[unit][k]; break;
             case 0x1A: o[k] = 1.0f / a[0]; break; case 0x1C: o[k] = exp2f(a[0]); break;
             default: printf("unknown op %d\n", op); exit(1);
         }
@@ -237,4 +238,19 @@ static void vpTests() {
     printf("vertex programs: %d of %d differ, the longest has %d instructions\n", bad, n, longest);
     if (bad > n / 200) exit(1);
 }
-int main() { fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }
+// A row of the screen packed four to a pixel has to come out byte for byte, in the order main memory has them
+static void packTest() {
+    s_sample = [](float u, float v) { return float((int(floorf(u * 640)) * 7 + int(floorf(v * 528)) * 13) & 255) / 255.0f; };
+    FpCode code; buildPackFp(640, code);
+    int bad = 0;
+    for (int w : {64, 256, 512}) for (int y : {0, 5, 511}) for (int px = 0; px < w / 4; px++) {
+        FpIn e = {};
+        for (auto& in : e.in) { in[0] = (px + 0.5f) * 4 / 640; in[1] = (y + 0.5f) / 528; }
+        float o[4]; runFp(code, e, o);
+        const float bytes[4] = {o[3], o[0], o[1], o[2]};
+        for (int i = 0; i < 4; i++) if (int(bytes[i] * 255 + 0.5f) != (((px * 4 + i) * 7 + y * 13) & 255)) bad++;
+    }
+    s_sample = nullptr;
+    printf("packing: %d wrong\n", bad); if (bad) exit(1);
+}
+int main() { packTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }

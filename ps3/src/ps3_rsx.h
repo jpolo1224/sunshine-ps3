@@ -14,6 +14,14 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
 uint32_t rsx_back_buffer();
 void rsx_show();                             // the back buffer, at the next retrace; a new frame begins
 
+// Pixels that pass the depth test between begin and end, kept in one of 2048 slots; end says when it can be asked for
+void rsx_count_begin();
+uint32_t rsx_count_end(uint32_t slot);
+uint32_t rsx_count_get(uint32_t slot, uint32_t when);
+// Copies w x h pixels of 4 bytes to main memory. They are there once two more frames have been shown, until the next
+// frame begins to draw. NULL: no room this frame.
+const uint8_t* rsx_bring_back(uint32_t from, uint32_t pitch, uint32_t w, uint32_t h);
+
 // Graphics memory
 void* rsx_alloc(uint32_t bytes, uint32_t* offset);
 void rsx_free(void* p);

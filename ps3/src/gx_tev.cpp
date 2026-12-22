@@ -735,4 +735,16 @@ void buildCopyFp(uint32_t mode, FpCode& o) {
     f.end();
 }
 
+void buildPackFp(uint32_t width, FpCode& o) {
+    o = FpCode();
+    Fp f{o};
+    static const int part[4] = {W, X, Y, Z};  // in the order of the bytes in memory
+    for (int i = 0; i < 4; i++) {
+        f.op2(ADD, R_A, XYZW, fin(I_TC0), k4((float(i) - 1.5f) / float(width), 0, 0, 0));
+        f.tex(R_TEX, 0, reg(R_A));
+        f.op1(MOV, R_OUT, part[i], one(reg(R_TEX), 0));
+    }
+    f.end();
+}
+
 }  // namespace gxps3

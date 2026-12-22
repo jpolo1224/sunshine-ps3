@@ -11,7 +11,7 @@
 #include "ps3_rsx.h"
 extern "C" void port_log(const char* fmt, ...);
 
-enum { LIBRARY_BYTES = 64 << 10, SEGMENTS = 4, SEGMENT_BYTES = 512 << 10, SEGMENT_START = 1 << 20, HOST_BYTES = 3 << 20,
+enum { LIBRARY_BYTES = 64 << 10, SEGMENTS = 4, SEGMENT_BYTES = 512 << 10, SEGMENT_START = 1 << 20, BACK_START = 3 << 20, BACK_BYTES = 3 << 19, HOST_BYTES = 6 << 20,
        ROOM = 8192, RING_BYTES = 8 << 20, LABEL = 255 };
 
 uint32_t* gRsxAt;
@@ -24,6 +24,8 @@ static uint32_t s_label = 1, s_frameLabel[2], s_back;
 static uint32_t s_colour[2];
 static uint8_t* s_ring[2];
 static uint32_t s_ringOffset[2], s_ringUsed;
+static uint8_t* s_host;
+static uint32_t s_backUsed;
 static bool s_flipPending;
 static volatile bool s_quit;
 
@@ -48,6 +50,36 @@ static void wait_label(uint32_t v) {
     while ((int32_t)(*label - v) < 0) usleep(50);
 }
 void rsx_finish() { wait_label(put_label()); }
+
+void rsx_count_begin() {
+    Toolkit t;
+    rsxSetZPixelCountEnable(s_ctx, 1);
+    rsxSetClearReport(s_ctx, GCM_ZPASS_PIXEL_CNT);
+}
+uint32_t rsx_count_end(uint32_t slot) {
+    {
+        Toolkit t;
+        rsxSetReport(s_ctx, GCM_ZPASS_PIXEL_CNT, slot);
+        rsxSetZPixelCountEnable(s_ctx, 0);
+    }
+    return put_label();
+}
+uint32_t rsx_count_get(uint32_t slot, uint32_t when) {
+    wait_label(when);
+    return gcmGetReport(GCM_ZPASS_PIXEL_CNT, slot);
+}
+
+const uint8_t* rsx_bring_back(uint32_t from, uint32_t pitch, uint32_t w, uint32_t h) {
+    const uint32_t bytes = (pitch * h + 127) & ~127u;
+    if (s_backUsed + bytes > BACK_BYTES) return NULL;
+    uint8_t* p = s_host + BACK_START + s_back * BACK_BYTES + s_backUsed;
+    s_backUsed += bytes;
+    u32 to;
+    rsxAddressToOffset(p, &to);
+    Toolkit t;
+    rsxSetTransferImage(s_ctx, GCM_TRANSFER_LOCAL_TO_MAIN, to, pitch, 0, 0, from, pitch, 0, 0, w, h, 4);
+    return p;
+}
 
 // Commands go through four blocks in turn, switched here before the toolkit notices that one is full
 static void next_segment(bool first) {
@@ -95,6 +127,7 @@ void rsx_free(void* p) { rsxFree(p); }
 bool rsx_open() {
     void* host = memalign(1 << 20, HOST_BYTES);
     if (!host) return false;
+    s_host = (uint8_t*)host;
     rsxInit(&s_ctx, LIBRARY_BYTES, HOST_BYTES, host);
     if (!s_ctx) return false;
     for (int i = 0; i < SEGMENTS; i++) {
@@ -151,7 +184,7 @@ void rsx_show() {
     s_flipPending = true;
     s_back ^= 1;
     if (s_frameLabel[s_back]) wait_label(s_frameLabel[s_back]);  // the RSX may still read what this half of the ring holds
-    s_ringUsed = 0;
+    s_ringUsed = s_backUsed = 0;
     gRingGeneration++;
     sysUtilCheckCallback();
     if (s_quit) {

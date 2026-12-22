@@ -613,6 +613,7 @@ static void scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     state(NV40TCL_SCISSOR_HORIZ + 4, h << 16 | y);
 }
 
+static bool s_counting;  // the game is counting pixels
 static bool applyState() {  // false: nothing of it can be seen
     const uint32_t tl = g.bp[BP_SCISSOR_TL], br = g.bp[BP_SCISSOR_BR];
     const int x0 = std::max(0, int((tl >> 12) & 0x7FF) - 342), y0 = std::max(0, int(tl & 0x7FF) - 342);
@@ -631,6 +632,10 @@ static bool applyState() {  // false: nothing of it can be seen
     const uint32_t z = g.bp[BP_ZMODE];
     state(NV40TCL_DEPTH_TEST_ENABLE, z & 1);
     if (z & 1) state(NV40TCL_DEPTH_FUNC, 0x200 + ((z >> 1) & 7));
+    else if (s_counting) {  // only what goes through the depth test is counted
+        state(NV40TCL_DEPTH_TEST_ENABLE, 1);
+        state(NV40TCL_DEPTH_FUNC, 0x207);
+    }
     state(NV40TCL_DEPTH_WRITE_ENABLE, (z & 1) && (z >> 4 & 1));
 
     const bool hasAlpha = (g.bp[BP_PE_CONTROL] & 7) == 1;
@@ -809,6 +814,7 @@ static bool depthWithoutAlpha() {
     return (g.bp[BP_PE_CONTROL] & (1 << 6)) && (g.bp[BP_ZMODE] & 0x11) == 0x11 && f != 0x3F && f != 0x7F;
 }
 
+static uint32_t s_countedTriangles;
 void flushBatch() {
     if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
     if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
@@ -874,6 +880,7 @@ void flushBatch() {
         state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
     }
     draw();
+    if (s_counting && s_class == PRIM_TRIS && !s_widened) s_countedTriangles += uint32_t((s_index.size + s_arenaIndices) / 3);
     s_frameDraws++;
     s_frameVertices += s_count + s_arenaVertices;
     if (!(s_frameDraws & 15)) rsx_submit();
@@ -936,6 +943,100 @@ static FpEntry& copyFp(uint32_t mode) {
     return e;
 }
 
+// ---- pixel counts: how much of each patch of goop is left. The game takes 4 off for each polygon it drew, so they are
+// added here. A count that was the same work a frame ago is answered with that frame's, which is there already.
+struct Count { uint32_t frame, triangles, when; };
+static Count s_counts[2][64];
+static int s_countSlot = -1;
+static uint32_t s_countFrame = ~0u, s_lastCount;
+
+void pixMetricClear() {
+    flushBatch();
+    if (!s_ready) return;
+    if (s_countFrame != g_displayFrames) { s_countFrame = g_displayFrames; s_countSlot = -1; }
+    s_countSlot = std::min(s_countSlot + 1, 63);
+    s_countedTriangles = 0;
+    s_counting = true;
+    rsx_room();
+    rsx_count_begin();
+}
+uint32_t pixMetricRead() {
+    flushBatch();
+    if (!s_ready || !s_counting) return s_lastCount;
+    s_counting = false;
+    const uint32_t half = g_displayFrames & 1, slot = uint32_t(s_countSlot);
+    rsx_room();
+    Count& c = s_counts[half][slot];
+    c.frame = g_displayFrames;
+    c.triangles = s_countedTriangles;
+    c.when = rsx_count_end(half * 64 + slot);
+    const Count& before = s_counts[half ^ 1][slot];
+    const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
+    const uint32_t n = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
+    static uint8_t had[64];
+    static int said;
+    const uint8_t has = n ? 2 : 1;
+    if (had[slot] != has && said < 60) { said++; port_log("[goop] patch %u: %u pixels\n", slot, n); }
+    had[slot] = has;
+    return s_lastCount = n + s_countedTriangles * 4;
+}
+
+// ---- copies the game reads: the maps of where goop is, which it looks at to see what is under a foot. Each is packed
+// four to a pixel, brought to main memory, and put where the game has it when it has arrived, two frames later.
+struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; };
+struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; };
+static std::unordered_map<const void*, Map> s_maps;
+static std::vector<Arriving> s_arriving;
+static uint32_t s_packed;
+static FpEntry s_packFp;
+typedef uint64_t __attribute__((may_alias)) Eight;
+
+static void bringBack(uint8_t* dest, int x, int y, int w, int h) {
+    auto it = s_maps.find(dest);
+    if (it == s_maps.end() || it->second.w != w || it->second.h != h || w < 64 || (w & 7) || (h & 3)) return;
+    it->second.frame = g_displayFrames;
+    const uint32_t pitch = (w + 63) & ~63u;
+    if (s_packFp.code.words.empty()) buildPackFp(EFB_W, s_packFp.code);
+    rsx_room();
+    setTarget(s_packed, pitch, s_noZeta, s_noZetaPitch, w / 4, h);
+    blit(s_packFp, false, false, float(x), float(y), float(w), float(h), 0, 0, w / 4, h, w / 4, h);
+    rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
+    rsx_room();
+    const uint8_t* from = rsx_bring_back(s_packed, pitch, w / 4, h);
+    if (from) s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h});
+}
+static void putBack(const Arriving& a) {
+    auto it = s_maps.find(a.dest);
+    if (it == s_maps.end()) return;
+    std::vector<uint8_t>& last = it->second.last;
+    const uint32_t bytes = uint32_t(a.w * a.h);
+    if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); return; }  // the game has put something there itself
+    const bool first = last.size() != bytes;
+    if (first) last.resize(bytes);
+    for (int y = 0; y < a.h; y++) {
+        const Eight* n = reinterpret_cast<const Eight*>(a.from + y * a.pitch);
+        Eight* l = reinterpret_cast<Eight*>(&last[y * a.w]);
+        Eight* d = reinterpret_cast<Eight*>(a.dest + (y >> 2) * 4 * a.w + (y & 3) * 8);  // blocks of 8 x 4
+        for (int i = 0; i < a.w / 8; i++) {
+            const uint64_t v = n[i];
+            if (!first) {
+                if (v == l[i]) continue;
+                if (d[i * 4] != l[i]) { last.clear(); return; }  // the memory is something else now
+            }
+            d[i * 4] = v;
+            l[i] = v;
+        }
+    }
+}
+static void putArrived() {
+    size_t n = 0;
+    for (const Arriving& a : s_arriving) {
+        if (a.frame < g_displayFrames) putBack(a);
+        else s_arriving[n++] = a;
+    }
+    s_arriving.resize(n);
+}
+
 static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     const uint32_t fmt = ((ctrl >> 3) & 1) << 3 | ((ctrl >> 4) & 7), pix = g.bp[BP_PE_CONTROL] & 7;
     const bool half = ctrl >> 9 & 1, depth = pix == 3;
@@ -959,6 +1060,7 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     blit(copyFp(mode), depth, half && !depth, float(x), float(y), float(w), float(h), 0, 0, ow, oh, ow, oh);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     s_texChanged = true;
+    if (fmt == 8 && !half && !depth) bringBack(static_cast<uint8_t*>(const_cast<void*>(static_cast<const void*>(g.copyDest))), x, y, w, h);
     rsx_room();
     efbTarget();
 }
@@ -994,7 +1096,9 @@ static void show(int x, int y, int w, int h) {
     setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
     blit(copyFp(6 | 64), false, true, float(x), float(y), float(w), float(h), (gScreenW - pw) / 2, 0, pw, gScreenH, gScreenW, gScreenH);
+    s_counting = false;
     rsx_show();
+    putArrived();
     rsx_room();
     fixedState();
     efbTarget();
@@ -1044,6 +1148,7 @@ static bool start() {
     void* arena;
     s_noZetaPitch = std::max(gScreenW, uint32_t(EFB_W)) * 4;
     if (!rsx_alloc(EFB_PITCH * EFB_H, &s_efb) || !rsx_alloc(EFB_PITCH * EFB_H, &s_zeta) ||
+        !rsx_alloc(EFB_W * EFB_H, &s_packed) ||
         !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_H)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
         return false;
     s_arena = static_cast<uint8_t*>(arena);
@@ -1064,6 +1169,13 @@ static bool start() {
 }  // namespace gx
 
 extern "C" {
+void GXPC_SetNativeCopy(const void* dest, int w, int h) {
+    for (auto it = gx::s_maps.begin(); it != gx::s_maps.end();) {  // those of a stage that has been left
+        if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
+        else ++it;
+    }
+    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>()};
+}
 int GXPC_InitAuto(float) {
     if (gx::s_ready) return 1;
     gx::resetState();
