@@ -266,6 +266,7 @@ static bool s_hdOn = true, s_hdFull;
 static uint32_t s_hdCount, s_hdBytes, s_hdAsked;
 static uint32_t s_stage = 1;     // goes up when an area begins to load
 static bool s_loading;           // one does
+static bool s_waiting;           // it has loaded, and waits for its pictures (GXPC_StageReady)
 static uint32_t s_stageAsked, s_stageFrame, s_wantedAt;
 // What an area's files hold, found by the threads that load them
 struct Wanted { int id, n; uint32_t w, h; float shown[11]; };
@@ -537,7 +538,7 @@ static void askWanted() {
     std::vector<Wanted> now;
     { std::lock_guard<std::mutex> l(s_wantedLock); now.swap(s_wanted); }
     if (now.empty()) {  // files are also loaded in menus, and while playing
-        if (s_loading && !s_hdAsked && g_displayFrames - s_wantedAt > 120) s_loading = false;
+        if (s_loading && !s_waiting && !s_hdAsked && g_displayFrames - s_wantedAt > 120) s_loading = false;
         return;
     }
     s_wantedAt = g_displayFrames;
@@ -1798,11 +1799,10 @@ int GXPC_StageReady(void) {
     using namespace gx;
     if (s_hd.empty()) return 1;
     askWanted();
-    if (!s_loading) return 1;
+    if (!s_loading && !s_waiting) return 1;
     const uint32_t frames = g_displayFrames - s_stageFrame;
     static uint32_t from;
-    static bool waiting;
-    if (!waiting) { waiting = true; from = g_displayFrames; }
+    if (!s_waiting) { s_waiting = true; from = g_displayFrames; }
     const uint32_t waited = g_displayFrames - from;
     if (s_hdAsked && s_hdOn && waited < 3600) {
         const uint32_t all = std::max(s_stageAsked, s_hdAsked);
@@ -1812,7 +1812,7 @@ int GXPC_StageReady(void) {
     ps3_progress(nullptr, -1);
     port_log("[hd] area ready: %u pictures asked for, %u not there yet, waited %u of %u frames; %u in all, %u KB, %u KB of graphics memory\n",
              s_stageAsked, s_hdAsked, waited, frames, s_hdCount, s_hdBytes >> 10, rsx_left() >> 10);
-    s_loading = waiting = false;
+    s_loading = s_waiting = false;
     return 1;
 }
 uint32_t GXPC_FrameCount(void) { return gx::g_displayFrames; }
