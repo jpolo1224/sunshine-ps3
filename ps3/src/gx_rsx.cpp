@@ -205,6 +205,12 @@ static uint32_t s_gen = 1;
 static bool s_texChanged = true;
 static TexView s_white;
 
+// The maps of where goop is. The game makes each from the one before, so a single draw that is left out, as emulators do
+// while they compile a shader, would empty it for good: until one has come back whole, the game's own is drawn with.
+struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; uint32_t tries; };
+static std::unordered_map<const void*, Map> s_maps;
+static bool notYetWhole(const void* p) { auto it = s_maps.find(p); return it != s_maps.end() && !it->second.whole; }
+
 void textureInvalidateAll() { s_gen++; }
 
 static void freeOld(bool all) {
@@ -346,7 +352,7 @@ static void bindMap(int map, float* outW, float* outH) {
     *outW = float(w);
     *outH = float(h);
     auto ci = s_copies.find(ptr);
-    if (ci != s_copies.end()) {
+    if (ci != s_copies.end() && !notYetWhole(ptr)) {
         if (unwrittenSince(ptr, ci->second.bytes, ci->second.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1); return; }
         retire(ci->second.data);  // the game put something else there
         s_copies.erase(ci);
@@ -983,9 +989,7 @@ uint32_t pixMetricRead() {
 
 // ---- copies the game reads: the maps of where goop is, which it looks at to see what is under a foot. Each is packed
 // four to a pixel, brought to main memory, and put where the game has it when it has arrived, two frames later.
-struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; };
 struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; };
-static std::unordered_map<const void*, Map> s_maps;
 static std::vector<Arriving> s_arriving;
 static uint32_t s_packed;
 static FpEntry s_packFp;
@@ -1011,6 +1015,25 @@ static void putBack(const Arriving& a) {
     std::vector<uint8_t>& last = it->second.last;
     const uint32_t bytes = uint32_t(a.w * a.h);
     if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); return; }  // the game has put something there itself
+    if (!it->second.whole) {
+        uint32_t had = 0, has = 0, sum = 0;
+        for (int y = 0; y < a.h; y++) {
+            const uint8_t* n = a.from + y * a.pitch;
+            const uint8_t* d = a.dest + (y >> 2) * 4 * a.w + (y & 3) * 8;
+            for (int x = 0; x < a.w; x++) {
+                const int was = d[(x >> 3) * 32 + (x & 7)];
+                sum += n[x] != 0;
+                if (was < 100) continue;
+                had++;
+                has += n[x] + 40 >= was;
+            }
+        }
+        const uint32_t t = ++it->second.tries;
+        it->second.whole = has * 10 >= had * 9;
+        if (it->second.whole || t <= 3 || t % 300 == 0)
+            port_log("[goop] map of %dx%d, try %u: %u of %u came back, %u not empty%s\n", a.w, a.h, t, has, had, sum, it->second.whole ? ", good" : "");
+        if (!it->second.whole) return;
+    }
     const bool first = last.size() != bytes;
     if (first) last.resize(bytes);
     for (int y = 0; y < a.h; y++) {
@@ -1174,7 +1197,7 @@ void GXPC_SetNativeCopy(const void* dest, int w, int h) {
         if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
         else ++it;
     }
-    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>()};
+    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false, 0};
 }
 int GXPC_InitAuto(float) {
     if (gx::s_ready) return 1;
