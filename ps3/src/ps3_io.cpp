@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <audio/audio.h>
+#include <sysutil/msg.h>
 #include <io/pad.h>
 #include <lv2/thread.h>
 #include <sys/thread.h>
@@ -87,11 +88,33 @@ void sms_gx_set_event_callback(void (*cb)(const SDL_Event*)) {
     port_log("[pad] controllers: %x\n", r);
 }
 
+// QUIT GAME in the pause menu: asks, and then does what holding B, X and START does on a GameCube, back to the title.
+// The PS button is there to leave the game itself.
+extern uint16_t gResetFlag __asm__("_ZN13TMarioGamePad10mResetFlagE");
+static volatile bool s_asking;
+static int s_settle;  // the press that answered is not the game's
+static void answered(msgButton b, void*) {
+    s_asking = false;
+    s_settle = 20;
+    if (b == MSG_DIALOG_BTN_YES) { port_log("[pad] back to the title\n"); gResetFlag |= 15; }
+}
+int GXPC_RequestQuit(void) {
+    if (s_asking) return 1;
+    s_asking = true;
+    const msgType type = msgType(MSG_DIALOG_NORMAL | MSG_DIALOG_BTN_TYPE_YESNO | MSG_DIALOG_DEFAULT_CURSOR_NO);
+    if (msgDialogOpen2(type, "Go back to the title screen?\nAnything you have not saved will be lost.", answered, NULL, NULL)) {
+        port_log("[pad] the question could not be shown\n");
+        s_asking = false;
+    }
+    return 1;
+}
+
 void sms_gx_pump_events(void) {
     if (!s_send) return;
     static padInfo info;
     if (ioPadGetInfo(&info)) return;
-    const bool taken = info.info & 1;  // the PS button's menu is open
+    if (s_settle) s_settle--;
+    const bool taken = (info.info & 1) || s_asking || s_settle;  // the PS button's menu is open, or the question is
     s_connected = 0;
     for (int i = 0; i < PADS; i++) {
         Pad& p = s_pad[i];
