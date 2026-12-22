@@ -110,7 +110,8 @@ edit('platform/misc/port_settings.cpp',
         {"textures", nullptr, "Sharper pictures, from the pack in the textures folder. They need graphics memory."},
         {"presentFilter", "Upscaler", "How the picture is enlarged to the screen. Sharp keeps its pixels crisp."},
         {"aspect", nullptr, "Keep the picture's shape, or stretch it over the whole screen."},
-        {"frameRate", nullptr, "Gameplay frames per second, from the next area."},
+        {"frameRate", nullptr, "60 is smoother. Takes effect when you enter the next area."},
+        {"widescreen", nullptr, "16 by 9 shows more to the sides. Takes effect when you enter the next area."},
         {"invertCameraX", nullptr, "Flips the right stick left and right."},
         {"invertCameraY", nullptr, "Flips the right stick up and down."},
         {"cstickOrbit", "Right Stick Tilts Camera", "Up and down tilts the camera. Hold the stick in to zoom."},
@@ -189,6 +190,11 @@ edit(out + '/patched/src/GC2D/hx_wiper.c',
 \tGXSetTexCoordGen2(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
 '''))
 # Save states need a keyboard: the pause menu does not speak of them
+# A setting that waits for the next area says so when it is changed
+edit('src/settings_menu.cpp',
+     ('\t\tsound(MSD_SE_SY_DECIDE);\n\t} else {\n\t\tsnprintf(sNote, sizeof sNote, "This computer cannot do that");',
+      '\t\tif (option->deferred)\n\t\t\tsnprintf(sNote, sizeof sNote, "Saved. You will see this when you enter the next area.");\n'
+      '\t\tsound(MSD_SE_SY_DECIDE);\n\t} else {\n\t\tsnprintf(sNote, sizeof sNote, "There is not enough memory for that right now");'))
 # An area is shown once its HD textures are there: the game's loop goes on meanwhile, as it does while the area loads
 edit(out + '/patched/src/System/MarDirectorDirect.cpp',
      ('extern "C" void GXPC_PrepareStage(int stage) __attribute__((weak));', 'extern "C" int GXPC_StageReady(void);\nstatic bool sStageWaits;'),

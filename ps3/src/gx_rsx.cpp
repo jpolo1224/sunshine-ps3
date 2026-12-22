@@ -45,7 +45,7 @@ static float s_wide = 1.0f, s_scale = 1.0f, s_stretch = 1.0f, s_ox = 0.0f;
 static int s_pixW = EFB_W, s_pixH = EFB_H;
 struct XMap { float a = 1, b = 0, clip = 1; };
 static XMap s_xmap;
-static bool s_stretch2D, s_wide2D, s_hudWanted, s_hudEdges, s_hud;
+static bool s_stretch2D, s_wide2D, s_hudWanted = true, s_hudEdges, s_hud;
 struct HudPane { float x1, x2; };
 static std::vector<HudPane> s_hudPanes;  // those being drawn, outermost first
 static float s_hudAnchor = -1.0f;        // the centre of the piece of the HUD, -1 for none
