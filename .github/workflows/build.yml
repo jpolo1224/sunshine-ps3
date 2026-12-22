@@ -1,0 +1,79 @@
+name: build
+# Sunshine for PS3. No disc image is used here and none is in the result: the player adds their own.
+on:
+  push:
+    paths: ['tools/**', 'ps3/**', '.github/workflows/build.yml']
+  workflow_dispatch:
+concurrency:
+  group: build
+  cancel-in-progress: true
+env:
+  PORT_REF: 8068404d869fe82cc0162e2bc1a996383e0d1195
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: (apt-get update -qq && apt-get install -y -qq python3 git make patch ccache) 2>&1 | tail -2
+      - name: Sources
+        run: bash tools/sources.sh
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-${{ matrix.part }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.part }}-
+      - name: Compile
+        shell: bash
+        run: |
+          export CCACHE_DIR=$PWD/ccache CCACHE_BASEDIR=$PWD CCACHE_COMPILERCHECK=content
+          rc=0; bash tools/build.sh "$PWD" compile ${{ matrix.part }} of 6 || rc=$?
+          cd build/o && tar cf ../../objs.tar *.o
+          exit $rc
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ccache
+          key: ccache-${{ matrix.part }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: objs-${{ matrix.part }}
+          path: objs.tar
+          retention-days: 2
+          compression-level: 1
+  link:
+    needs: compile
+    if: always()
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: (apt-get update -qq && apt-get install -y -qq python3 git make patch) 2>&1 | tail -2
+      - name: Sources
+        run: bash tools/sources.sh
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: objs-*
+          path: objs
+      - name: Link
+        shell: bash
+        run: |
+          mkdir -p build/o; for t in objs/*/objs.tar; do tar xf $t -C build/o; done
+          bash tools/build.sh "$PWD" link 2>&1 | tee build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sunshine
+          path: |
+            sunshine.elf
+            build.log
+            build/link.log
+            build/missing.txt
+            build/sunshine.map
