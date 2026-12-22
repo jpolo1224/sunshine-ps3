@@ -58,7 +58,9 @@ void buildFlatFp(FpCode& out);  // writes 0: for depth alone
 // A copy of the screen as the texture of a copy format: bits 0-3 the format, 16 intensity, 32 depth, 64 no alpha
 void buildCopyFp(uint32_t mode, FpCode& out);
 // Four of the screen's reds, side by side, as the four bytes of one pixel; the screen is `width` pixels wide
-void buildPackFp(uint32_t width, FpCode& out);
+void buildPackFp(float width, FpCode& out);
+// The screen with each colour raised to the power in FC_ALPHA's first number
+void buildGammaFp(FpCode& out);
 // The value alpha is compared with for a GX comparison and reference, half a step off so that rounding is harmless
 float alphaThreshold(uint32_t func, uint32_t ref);
 

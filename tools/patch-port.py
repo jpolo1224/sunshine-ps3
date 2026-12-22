@@ -86,6 +86,93 @@ open(P + '/platform/gx/src/gx_texcodec.cpp', 'w', encoding='utf-8').write(
 # Decoded display lists are kept in main memory: 96 MB of them is more than the console has
 edit('platform/gx/src/gx_fifo.cpp', ('size_t(96) << 20', 'size_t(16) << 20'))
 for f in ('platform/os/crash_info.cpp', 'platform/trace/trace.cpp', 'src/port_main.cpp'): os.remove(P + '/' + f)
+# The settings menu: what a PS3 has no use for is left out, what is about keyboards and windows is said its way, and what
+# is chosen is kept in menu.txt
+edit('platform/gx/src/gx_settings.cpp',
+     ('const float kScales[] = {1, 2, 3, 4};', 'const float kScales[] = {1, 1.5f};'),
+     ('if (v == 1.0f) snprintf(out, n, "Native");', 'if (v == 1.0f) snprintf(out, n, "Native");\n    else if (v == 1.5f) snprintf(out, n, "HD");'),
+     ('{"Keep", "Stretch", "Whole Multiples"}', '{"Keep", "Stretch"}'))
+edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
+edit('platform/misc/port_settings.cpp',
+     ('void build() {\n', '''const PortSetting* onPs3(const PortSetting* s) {
+    static const char* const kHidden[] = {
+        "graphicsPreset", "msaa", "fxaa", "anisotropic", "sharpen", "presentFilter", "fsrMode", "fullscreen", "fullscreenMode",
+        "exclusiveResolution", "display", "colorSpace", "gameGamma", "displayGamma", "vsync", "overlay", "mouseCamera", "rawMouse",
+        "closeCameraMouse", "mouseSensitivity", "fluddTrigger", "softTrigger", "preciseTimer", "specialShines", "promptPad",
+        "textures", "textureLoading", "shaderWarmup", "mpCollision"};
+    static const struct { const char *id, *name, *hint; } kSaid[] = {
+        {"resolution", nullptr, "HD draws a sharper picture. Native is the GameCube's own."},
+        {"aspect", nullptr, "Keep the picture's shape, or stretch it over the whole screen."},
+        {"frameRate", nullptr, "Gameplay frames per second, from the next area."},
+        {"invertCameraX", nullptr, "Flips the right stick left and right."},
+        {"invertCameraY", nullptr, "Flips the right stick up and down."},
+        {"cstickOrbit", "Right Stick Tilts Camera", "Up and down tilts the camera. Hold the stick in to zoom."},
+        {"cameraSpeed", nullptr, "How fast the right stick turns the camera. 100 is the original speed."},
+        {"rumbleStrength", nullptr, "50 is the console's rumble, more runs it more often."}};
+    if (!s->id) return s;
+    for (const char* id : kHidden) if (!strcmp(id, s->id)) return nullptr;
+    for (const auto& said : kSaid) {
+        if (strcmp(said.id, s->id)) continue;
+        PortSetting* own = new PortSetting(*s);
+        if (said.name) own->name = said.name;
+        own->hint = said.hint;
+        return own;
+    }
+    return s;
+}
+
+void build() {
+'''),
+     ('for (int i = 0; i < count; i++) s_all.push_back(&table[i]);', 'for (int i = 0; i < count; i++)\n            if (const PortSetting* s = onPs3(&table[i])) s_all.push_back(s);'),
+     ('    s_all.push_back(&kPreset);\n', ''),
+     ('    record(s, value, text.c_str());\n    save();', '    keep(s->id, text);'),
+     ('}  // namespace\n\nextern "C" {\n', '''void keep(const char* id, const std::string& text) {
+    if (!id) return;
+    auto it = std::find_if(s_saved.begin(), s_saved.end(), [&](const std::pair<std::string, std::string>& p) { return p.first == id; });
+    if (it == s_saved.end()) s_saved.emplace_back(id, text);
+    else it->second = text;
+    const char* path = getenv("SMS_SETTINGS_SAVE");
+    if (!path) return;
+    std::string all;
+    for (const auto& p : s_saved) all += p.first + "=" + p.second + "\\n";
+    const std::string temporary = std::string(path) + ".tmp";
+    FILE* f = openFile(temporary);
+    bool ok = f && fwrite(all.data(), 1, all.size(), f) == all.size();
+    if (f) ok = fclose(f) == 0 && ok;
+    if (!(ok && replaceFile(temporary, path))) port_log("[settings] could not be saved\\n");
+}
+
+}  // namespace
+
+extern "C" {
+
+// What was chosen the last time, once the game is running
+void ps3_settings_load(void) {
+    build();
+    const char* path = getenv("SMS_SETTINGS_SAVE");
+    FILE* f = path ? fopen(path, "rb") : nullptr;
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\\r\\n")] = 0;
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        s_saved.emplace_back(line, eq + 1);
+    }
+    fclose(f);
+    for (const PortSetting* s : s_all) {  // in the menu's order: some are only there because of another
+        if (!s->id) continue;
+        for (const auto& p : s_saved) {
+            if (p.first != s->id || (s->available && !s->available())) continue;
+            const int v = valueNamed(s, p.second.c_str());
+            if (v >= 0 && v != s->get()) port_log("[settings] %s: %s%s\\n", s->id, p.second.c_str(), s->set(v) ? "" : " (refused)");
+        }
+    }
+}
+'''))
+# Save states need a keyboard: the pause menu does not speak of them
+edit(out + '/patched/src/GC2D/PauseMenu2.cpp', ('if (!hint.count || !alpha)', 'if (true) /* PS3 */'))
 # The patched game sources: save data is written in the console's own order already
 fm = out + '/patched/src/System/FlagManager.cpp'
 s = open(fm, encoding='utf-8', errors='surrogateescape').read()

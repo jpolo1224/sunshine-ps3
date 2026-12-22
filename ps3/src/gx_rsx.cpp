@@ -12,6 +12,7 @@
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
+extern "C" void ps3_settings_load(void);
 unsigned ps3_free_kb(void);
 using namespace gxps3;
 
@@ -20,13 +21,26 @@ uint32_t g_displayFrames;
 bool g_gxStats;
 double g_flushSeconds;
 
-enum { EFB_W = 640, EFB_H = 528, EFB_PITCH = EFB_W * 4, ARENA_BYTES = 24 << 20, VP_SLOTS = 512 };
+enum { EFB_W = 640, EFB_H = 528, EFB_PITCH = 1280 * 4, EFB_LINES = 792, ARENA_BYTES = 24 << 20, VP_SLOTS = 512 };
 static bool s_ready;
 static uint32_t s_efb, s_zeta, s_noZeta, s_noZetaPitch;
 static uint32_t s_frameDraws, s_frameVertices, s_frameCopies, s_uploads, s_dropped;
 
 bool rendererReady() { return s_ready; }
-float efbScale() { return 1.0f; }
+
+// The picture is s_wide times as wide as 4:3 and drawn with s_scale pixels to one of the GameCube's, while the game goes on
+// in 640 x 528: XMap takes its x into the wide picture, x' = a * x + b (gx_render.cpp's rules).
+static float s_wide = 1.0f, s_scale = 1.0f, s_stretch = 1.0f, s_ox = 0.0f;
+static int s_pixW = EFB_W, s_pixH = EFB_H;
+struct XMap { float a = 1, b = 0, clip = 1; };
+static XMap s_xmap;
+static bool s_stretch2D, s_wide2D, s_hudWanted, s_hudEdges, s_hud;
+struct HudPane { float x1, x2; };
+static std::vector<HudPane> s_hudPanes;  // those being drawn, outermost first
+static float s_hudAnchor = -1.0f;        // the centre of the piece of the HUD, -1 for none
+static PostSettings s_post;
+float efbScale() { return s_scale; }
+static bool wide() { return s_pixW != int(lroundf(EFB_W * s_scale)); }
 
 // ------------------------------------------------------------------ registers, sent when they change
 static uint32_t s_value[2048];
@@ -197,7 +211,15 @@ struct TexEntry {
     uint32_t gen = 0, clock = 0, frame = 0, drawn = 0, bytes = 0;
     bool hashAlways = false;
 };
-struct Copy { void* data; TexView view; int w, h; uint32_t offset, pitch, clock, bytes; };
+struct Copy { void* data; TexView view; int w, h; uint32_t offset, pitch, clock, bytes; bool outside; uint64_t mark; };
+// Writes are only known of in the game's 64 MB. What is copied to the program's own memory, as the screen wipes do, is
+// looked at instead, here and there, to see whether something else has been put there since.
+static uint64_t markOf(const void* p, uint32_t bytes) {
+    uint64_t some[64];
+    const uint32_t n = std::min(bytes / 8, 64u);
+    for (uint32_t i = 0; i < n; i++) memcpy(&some[i], static_cast<const uint8_t*>(p) + size_t(bytes / 8 - 1) * i / std::max(n - 1, 1u) * 8, 8);
+    return hashBytes(some, n * 8);
+}
 static std::unordered_map<TexKey, TexEntry, KeyHash<TexKey>, KeyEq<TexKey>> s_textures;
 static std::unordered_map<const void*, Copy> s_copies;
 static std::vector<std::pair<void*, uint32_t>> s_old;  // freed two frames later, when nothing draws with them
@@ -353,7 +375,8 @@ static void bindMap(int map, float* outW, float* outH) {
     *outH = float(h);
     auto ci = s_copies.find(ptr);
     if (ci != s_copies.end() && !notYetWhole(ptr)) {
-        if (unwrittenSince(ptr, ci->second.bytes, ci->second.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1); return; }
+        const Copy& c = ci->second;
+        if (c.outside ? markOf(ptr, c.bytes) == c.mark : unwrittenSince(ptr, c.bytes, c.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1); return; }
         retire(ci->second.data);  // the game put something else there
         s_copies.erase(ci);
     }
@@ -598,7 +621,7 @@ static void setTarget(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t 
     rsx_word(w << 16);
     rsx_word(h << 16);
 }
-static void efbTarget() { setTarget(s_efb, EFB_PITCH, s_zeta, EFB_PITCH, EFB_W, EFB_H); }
+static void efbTarget() { setTarget(s_efb, EFB_PITCH, s_zeta, EFB_PITCH, s_pixW, s_pixH); }
 
 static void viewport(float sx, float sy, float sz, float ox, float oy, float oz) {
     const float v[8] = {ox, oy, oz, 0, sx, sy, sz, 0};
@@ -619,15 +642,98 @@ static void scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     state(NV40TCL_SCISSOR_HORIZ + 4, h << 16 | y);
 }
 
+static float hudOffset(float at) { return at < EFB_W / 3.0f ? 0.0f : at > EFB_W * 2 / 3.0f ? 2 * s_ox : s_ox; }
+static float centredOffset(float at) { return s_hud ? hudOffset(s_hudAnchor >= 0.0f ? s_hudAnchor : at) : s_ox; }
+
+// How far across the screen the batch reaches. Of what is kept in graphics memory only the middle is known.
+static void screenExtent(float sx, float cx, float* lo, float* hi) {
+    const VtxFmtLayout& l = vtxFmtLayout(s_fmt);
+    const float p0 = xff(XFR_PROJ), p1 = xff(XFR_PROJ + 1);
+    const bool ortho = g.xfReg[XFR_PROJ + 6] & 1;
+    *lo = 1e30f;
+    *hi = -1e30f;
+    auto point = [&](const float* pos, uint32_t idx) {
+        float m[12];
+        memcpy(m, &g.xfMem[std::min(idx, 61u) * 4], 48);
+        const float x = m[0] * pos[0] + m[1] * pos[1] + m[2] * pos[2] + m[3], z = m[8] * pos[0] + m[9] * pos[1] + m[10] * pos[2] + m[11];
+        if (!ortho && z > -1e-6f) return;  // behind the eye
+        const float X = ortho ? cx + sx * (p0 * x + p1) : cx + sx * (p0 * x + p1 * z) / -z;
+        *lo = std::min(*lo, X);
+        *hi = std::max(*hi, X);
+    };
+    for (uint32_t v = 0; v < s_count; v++) {
+        const uint8_t* at = s_data.data + size_t(v) * s_stride;
+        float pos[3];
+        memcpy(pos, at, 12);
+        point(pos, (s_fmt & VF_MTX) ? at[l.mtx] & 63 : g.xfReg[XFR_MATIDX_A] & 63);
+    }
+    if (!s_count) { const float middle[3] = {0, 0, 0}; point(middle, g.xfReg[XFR_MATIDX_A] & 63); }
+}
+
+static XMap mapNow() {
+    XMap m;
+    if (!wide()) return m;
+    const bool ortho = g.xfReg[XFR_PROJ + 6] & 1;
+    if (s_stretch2D && ortho) { m.a = s_stretch; return m; }  // a fade or wipe: all of it across the picture
+    if (s_wide2D && ortho) { m.b = s_ox; return m; }          // laid out wide by the game
+    const float sx = xff(XFR_VIEWPORT), cx = xff(XFR_VIEWPORT + 3) - 342.0f;
+    if (fabsf(fabsf(sx) * 2.0f - EFB_W) >= 2.0f || fabsf(cx - EFB_W / 2) >= 2.0f) { m.b = centredOffset(cx); return m; }
+    float lo, hi;
+    if (!ortho) {
+        if (s_hud) {  // a solid part of the HUD, the water tank
+            screenExtent(sx, cx, &lo, &hi);
+            m.b = lo <= hi ? centredOffset((lo + hi) / 2) : s_ox;
+            return m;
+        }
+        m.a = s_stretch;
+        const float p00 = xff(XFR_PROJ), p11 = xff(XFR_PROJ + 2), aspect = p00 != 0.0f ? fabsf(p11 / p00) : 0.0f;
+        static const float kCamAspect = 660.0f * 0.91346145f / 448.0f;
+        if (aspect < kCamAspect * sqrtf(s_wide)) m.clip = 1.0f / s_stretch;  // not widened by the game
+        return m;
+    }
+    // flat and across the whole width: pictures stay in the middle, fades and the screen drawn back are stretched
+    bool artwork = false;
+    const uint32_t stages = ((g.bp[BP_GENMODE] >> 10) & 15) + 1;
+    for (uint32_t st = 0; (g.bp[BP_CMODE0] >> 3 & 1) && st < stages && !artwork; st++) {
+        const uint32_t ord = (g.bp[BP_TREF + (st >> 1)] >> ((st & 1) * 12)) & 0x3FF;
+        if (!(ord >> 6 & 1)) continue;
+        const int map = int(ord & 7);
+        const uint32_t img0 = g.bp[bpTexReg(BP_TX_IMAGE0, map)];
+        artwork = g.texImage[map] && (img0 & 0x3FF) >= 31 && ((img0 >> 10) & 0x3FF) >= 31 && !s_copies.count(g.texImage[map]);
+    }
+    if (s_count) screenExtent(sx, cx, &lo, &hi);
+    else { lo = 0; hi = EFB_W; }
+    const bool spans = lo <= 2.0f && hi >= EFB_W - 2.0f;
+    if (spans && !artwork) m.a = s_stretch;
+    else m.b = spans ? s_ox : centredOffset((lo + hi) / 2);
+    return m;
+}
+// Columns of the game's as whole pixels, rounded outwards; its whole width is the whole picture
+static void columns(int x, int w, const XMap& m, int* x0, int* x1) {
+    if (x <= 0 && x + w >= EFB_W) { *x0 = 0; *x1 = s_pixW; return; }
+    *x0 = std::max(0, int(floorf((x * m.a + m.b) * s_scale + 0.01f)));
+    *x1 = std::min(s_pixW, int(ceilf(((x + w) * m.a + m.b) * s_scale - 0.01f)));
+}
+static void rows(int y, int h, int* y0, int* y1) {
+    *y0 = std::max(0, int(floorf(y * s_scale)));
+    *y1 = std::min(s_pixH, int(ceilf((y + h) * s_scale)));
+}
+
 static bool s_counting;  // the game is counting pixels
 static bool applyState() {  // false: nothing of it can be seen
+    s_xmap = mapNow();
     const uint32_t tl = g.bp[BP_SCISSOR_TL], br = g.bp[BP_SCISSOR_BR];
     const int x0 = std::max(0, int((tl >> 12) & 0x7FF) - 342), y0 = std::max(0, int(tl & 0x7FF) - 342);
     const int x1 = std::min(int(EFB_W), int((br >> 12) & 0x7FF) - 341), y1 = std::min(int(EFB_H), int(br & 0x7FF) - 341);
     if (x1 <= x0 || y1 <= y0) return false;
-    scissor(x0, y0, x1 - x0, y1 - y0);
+    int left, right, top, bottom;
+    columns(x0, x1 - x0, s_xmap, &left, &right);
+    rows(y0, y1 - y0, &top, &bottom);
+    if (right <= left || bottom <= top) return false;
+    scissor(left, top, right - left, bottom - top);
     const float zs = xff(XFR_VIEWPORT + 2) / 16777215.0f, zo = xff(XFR_VIEWPORT + 5) / 16777215.0f;
-    viewport(xff(XFR_VIEWPORT), xff(XFR_VIEWPORT + 1), zs * 0.5f, xff(XFR_VIEWPORT + 3) - 342.0f, xff(XFR_VIEWPORT + 4) - 342.0f, zo - zs * 0.5f);
+    viewport(xff(XFR_VIEWPORT) * s_xmap.a * s_scale, xff(XFR_VIEWPORT + 1) * s_scale, zs * 0.5f,
+             ((xff(XFR_VIEWPORT + 3) - 342.0f) * s_xmap.a + s_xmap.b) * s_scale, (xff(XFR_VIEWPORT + 4) - 342.0f) * s_scale, zo - zs * 0.5f);
     state(NV40TCL_DEPTH_CONTROL, g.xfReg[0x05] == 0 ? 1 : 1 << 4);  // clip at near and far, or clamp
 
     const uint32_t cull = (g.bp[BP_GENMODE] >> 14) & 3;
@@ -670,7 +776,7 @@ static bool applyState() {  // false: nothing of it can be seen
                                         0x1508, 0x1509, 0x150A, 0x150B, 0x150C, 0x150D, 0x150E, 0x150F};
         state(NV40TCL_COLOR_LOGIC_OP, op[(cm >> 12) & 15]);
     }
-    if (s_class == PRIM_POINTS) state(NV40TCL_POINT_SIZE, bits(std::max(1.0f, float((g.bp[BP_LPSIZE] >> 8) & 0xFF) / 6.0f)));
+    if (s_class == PRIM_POINTS) state(NV40TCL_POINT_SIZE, bits(std::max(1.0f, float((g.bp[BP_LPSIZE] >> 8) & 0xFF) / 6.0f * s_scale)));
     return true;
 }
 
@@ -708,6 +814,7 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
         const float o[4][4] = {{P[0], 0, 0, P[1]}, {0, P[2], 0, P[3]}, {0, 0, 2 * P[4] * in, (2 * P[5] + 1) * in}, {0, 0, 0, 1}};
         memcpy(p, o, sizeof p);
     }
+    for (float& v : p[0]) v *= s_xmap.clip;
     constants(VC_PROJ, p, 4);
     float ch[4][4];
     rgba(g.xfReg[XFR_AMB0], ch[0]); rgba(g.xfReg[XFR_AMB0 + 1], ch[1]);
@@ -903,8 +1010,8 @@ static void clearRect(int x, int y, int w, int h, uint32_t colour, uint32_t dept
     rsx_reg(NV40TCL_CLEAR_BUFFERS, mask);
 }
 
-// Draws the EFB's rectangle (x, y, w, h) over one of the current target
-static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH) {
+// Draws the EFB's rectangle (x, y, w, h), in its pixels, over one of the current target
+static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH, const float (*num)[4] = nullptr) {
     static const float none[FC_COUNT][4] = {};
     rsx_room();
     rsx_ring_reserve(32768);
@@ -919,15 +1026,15 @@ static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w
     viewport(targetW * 0.5f, targetH * 0.5f, 0.5f, targetW * 0.5f, targetH * 0.5f, 0.5f);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);  // what is still being drawn there
     rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
-    setTexture(0, makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, EFB_W, EFB_H, EFB_PITCH), PLAIN_WRAP, TEX_ON,
+    setTexture(0, makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, s_pixW, s_pixH, EFB_PITCH), PLAIN_WRAP, TEX_ON,
                (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV);
     useVp(s_blitVp);
-    useFp(fp, none);
+    useFp(fp, num ? num : none);
     float v[4][4];
     for (int i = 0; i < 4; i++) {
         const float a = i == 1 || i == 2, b = i >= 2;
         const float corner[4] = {float(tx + a * tw) * 2.0f / targetW - 1.0f, float(ty + b * th) * 2.0f / targetH - 1.0f,
-                                 (x + a * w) / EFB_W, (y + b * h) / EFB_H};
+                                 (x + a * w) / s_pixW, (y + b * h) / s_pixH};
         memcpy(v[i], corner, 16);
     }
     uint32_t at;
@@ -978,12 +1085,8 @@ uint32_t pixMetricRead() {
     c.when = rsx_count_end(half * 64 + slot);
     const Count& before = s_counts[half ^ 1][slot];
     const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
-    const uint32_t n = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
-    static uint8_t had[64];
-    static int said;
-    const uint8_t has = n ? 2 : 1;
-    if (had[slot] != has && said < 60) { said++; port_log("[goop] patch %u: %u pixels\n", slot, n); }
-    had[slot] = has;
+    const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
+    const uint32_t n = uint32_t(seen / (s_scale * s_scale) + 0.5f);
     return s_lastCount = n + s_countedTriangles * 4;
 }
 
@@ -995,15 +1098,16 @@ static uint32_t s_packed;
 static FpEntry s_packFp;
 typedef uint64_t __attribute__((may_alias)) Eight;
 
-static void bringBack(uint8_t* dest, int x, int y, int w, int h) {
+static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
     auto it = s_maps.find(dest);
     if (it == s_maps.end() || it->second.w != w || it->second.h != h || w < 64 || (w & 7) || (h & 3)) return;
     it->second.frame = g_displayFrames;
     const uint32_t pitch = (w + 63) & ~63u;
-    if (s_packFp.code.words.empty()) buildPackFp(EFB_W, s_packFp.code);
+    static float across;
+    if (across != s_pixW / s_scale) { across = s_pixW / s_scale; s_packFp = FpEntry(); buildPackFp(across, s_packFp.code); }
     rsx_room();
     setTarget(s_packed, pitch, s_noZeta, s_noZetaPitch, w / 4, h);
-    blit(s_packFp, false, false, float(x), float(y), float(w), float(h), 0, 0, w / 4, h, w / 4, h);
+    blit(s_packFp, false, false, left, top, w * s_scale, h * s_scale, 0, 0, w / 4, h, w / 4, h);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     rsx_room();
     const uint8_t* from = rsx_bring_back(s_packed, pitch, w / 4, h);
@@ -1060,10 +1164,43 @@ static void putArrived() {
     s_arriving.resize(n);
 }
 
+// The screen's rectangle in its pixels, and the whole ones it is made of
+struct Part { float x, y, w, h; int x0, y0, x1, y1; };
+static Part partOf(int x, int y, int w, int h) {
+    Part p;
+    XMap m;
+    if (wide()) {
+        if (s_stretch2D) m.a = s_stretch;  // a piece of a wipe: stretched like its drawing
+        else m.b = s_ox;
+    }
+    if (x <= 0 && x + w >= EFB_W) { p.x0 = 0; p.x1 = s_pixW; }
+    else {
+        p.x0 = std::max(0, int(lroundf((x * m.a + m.b) * s_scale)));
+        p.x1 = std::min(s_pixW, int(lroundf(((x + w) * m.a + m.b) * s_scale)));
+    }
+    p.y0 = int(lroundf(y * s_scale));
+    p.y1 = std::min(s_pixH, int(lroundf((y + h) * s_scale)));
+    p.x = (x * m.a + m.b) * s_scale;
+    p.y = y * s_scale;
+    p.w = w * m.a * s_scale;
+    p.h = h * s_scale;
+    return p;
+}
+
 static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     const uint32_t fmt = ((ctrl >> 3) & 1) << 3 | ((ctrl >> 4) & 7), pix = g.bp[BP_PE_CONTROL] & 7;
     const bool half = ctrl >> 9 & 1, depth = pix == 3;
-    const int ow = std::max(1, half ? w / 2 : w), oh = std::max(1, half ? h / 2 : h);
+    const int gw = std::max(1, half ? w / 2 : w), gh = std::max(1, half ? h / 2 : h);
+    Part p = partOf(x, y, w, h);
+    int ow = std::max(1, half ? (p.x1 - p.x0) / 2 : p.x1 - p.x0), oh = std::max(1, half ? (p.y1 - p.y0) / 2 : p.y1 - p.y0);
+    const auto map = s_maps.find(g.copyDest);
+    if (map != s_maps.end() && map->second.w == gw && map->second.h == gh) {  // each goes into the next: always its own size
+        ow = gw;
+        oh = gh;
+    } else {
+        p.x = float(p.x0); p.w = float(p.x1 - p.x0);
+        p.y = float(p.y0); p.h = float(p.y1 - p.y0);
+    }
     const uint32_t pitch = (ow * 4 + 63) & ~63u;
     Copy& c = s_copies[g.copyDest];
     if (!c.data || c.w != ow || c.h != oh) {
@@ -1076,14 +1213,16 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
         c.view = makeView(c.offset, F_LINEAR, 1, ow, oh, pitch);
     }
     c.clock = writeClock();
-    c.bytes = std::max(1u, texLevelBytes(copyLayout(fmt, depth), ow, oh));
+    c.bytes = std::max(1u, texLevelBytes(copyLayout(fmt, depth), gw, gh));
+    c.outside = !unwrittenSince(g.copyDest, c.bytes, c.clock);
+    c.mark = c.outside ? markOf(g.copyDest, c.bytes) : 0;
     const uint32_t mode = fmt | (((ctrl >> 15) & 3) == 3 ? 16 : 0) | (depth ? 32 : 0) | (pix != 1 ? 64 : 0);
     rsx_room();
     setTarget(c.offset, pitch, s_noZeta, s_noZetaPitch, ow, oh);
-    blit(copyFp(mode), depth, half && !depth, float(x), float(y), float(w), float(h), 0, 0, ow, oh, ow, oh);
+    blit(copyFp(mode), depth, half && !depth, p.x, p.y, p.w, p.h, 0, 0, ow, oh, ow, oh);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     s_texChanged = true;
-    if (fmt == 8 && !half && !depth) bringBack(static_cast<uint8_t*>(const_cast<void*>(static_cast<const void*>(g.copyDest))), x, y, w, h);
+    if (fmt == 8 && !half && !depth) bringBack(static_cast<uint8_t*>(const_cast<void*>(static_cast<const void*>(g.copyDest))), p.x, p.y, w, h);
     rsx_room();
     efbTarget();
 }
@@ -1113,12 +1252,18 @@ static void fixedState() {
 }
 
 static void show(int x, int y, int w, int h) {
-    int pw = std::min(int(gScreenH * 4 / 3), int(gScreenW));  // 4:3 in the middle
-    if (gScreenH < 700) pw = gScreenW;
+    int pw = std::min(int(gScreenH * 4 / 3 * s_wide + 0.5f), int(gScreenW));  // its shape, in the middle
+    if (gScreenH < 700 || s_post.aspect == 1 || int(gScreenW) - pw < 4) pw = gScreenW;
+    const Part p = partOf(x, y, w, h);
+    float num[FC_COUNT][4] = {};
+    num[FC_ALPHA][0] = 1.0f / s_post.gamma;
+    static FpEntry gammaFp;
+    if (gammaFp.code.words.empty()) buildGammaFp(gammaFp.code);
     rsx_room();
     setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
-    blit(copyFp(6 | 64), false, true, float(x), float(y), float(w), float(h), (gScreenW - pw) / 2, 0, pw, gScreenH, gScreenW, gScreenH);
+    blit(s_post.gamma != 1.0f ? gammaFp : copyFp(6 | 64), false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0),
+         (gScreenW - pw) / 2, 0, pw, gScreenH, gScreenW, gScreenH, num);
     s_counting = false;
     rsx_show();
     putArrived();
@@ -1158,21 +1303,28 @@ void executeCopy(uint32_t ctrl) {
         if (cm >> 3 & 1) mask |= 0x70;
         if (hasAlpha && (cm >> 4 & 1)) mask |= 0x80;
         if (g.bp[BP_ZMODE] >> 4 & 1) mask |= 3;
-        if (mask) clearRect(x, y, w, h, (hasAlpha ? ar >> 8 & 255 : 255) << 24 | (ar & 255) << 16 | (gb & 0xFFFF), g.bp[BP_CLEAR_Z] & 0xFFFFFF, mask);
+        XMap m;
+        if (wide()) { if (s_stretch2D) m.a = s_stretch; else m.b = s_ox; }
+        int x0, x1, y0, y1;
+        columns(x, w, m, &x0, &x1);
+        rows(y, h, &y0, &y1);
+        if (s_stretch2D) { const Part p = partOf(x, y, w, h); x0 = p.x0; x1 = p.x1; }  // no further than what is drawn there
+        if (mask && x1 > x0 && y1 > y0) clearRect(x0, y0, x1 - x0, y1 - y0, (hasAlpha ? ar >> 8 & 255 : 255) << 24 | (ar & 255) << 16 | (gb & 0xFFFF), g.bp[BP_CLEAR_Z] & 0xFFFFFF, mask);
     }
     if (!disp) return;
     g_displayFrames++;
     freeOld(false);
     countFrame();
+    if (g_displayFrames == 3) ps3_settings_load();
 }
 
 static bool start() {
     if (!rsx_open()) return false;
     void* arena;
-    s_noZetaPitch = std::max(gScreenW, uint32_t(EFB_W)) * 4;
-    if (!rsx_alloc(EFB_PITCH * EFB_H, &s_efb) || !rsx_alloc(EFB_PITCH * EFB_H, &s_zeta) ||
+    s_noZetaPitch = std::max(gScreenW, uint32_t(EFB_PITCH / 4)) * 4;
+    if (!rsx_alloc(EFB_PITCH * EFB_LINES, &s_efb) || !rsx_alloc(EFB_PITCH * EFB_LINES, &s_zeta) ||
         !rsx_alloc(EFB_W * EFB_H, &s_packed) ||
-        !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_H)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
+        !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_LINES)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
         return false;
     s_arena = static_cast<uint8_t*>(arena);
     uint32_t at;
@@ -1189,7 +1341,97 @@ static bool start() {
     clearRect(0, 0, EFB_W, EFB_H, 0xFF000000, 0xFFFFFF, 0xF3);
     return true;
 }
+
+// ------------------------------------------------------------------ what the settings menu changes
+static void hudOver() { s_hud = false; s_hudPanes.clear(); s_hudAnchor = -1.0f; }
+static bool pictureSize(float wideNow, float scale) {
+    const int w = int(lroundf(EFB_W * wideNow * scale)), h = int(lroundf(EFB_H * scale));
+    if (w * 4 > EFB_PITCH || h > EFB_LINES || wideNow < 1.0f || scale < 1.0f) return false;
+    flushBatch();
+    s_wide = wideNow;
+    s_scale = scale;
+    s_pixW = w;
+    s_pixH = h;
+    const float narrow = lroundf(EFB_W * scale);
+    s_stretch = w / narrow;
+    s_ox = float(int(w - narrow) / 2) / scale;
+    s_hudEdges = s_hudWanted && wide();
+    s_stretch2D = s_wide2D = false;
+    hudOver();
+    port_log("[gx] drawing %d x %d\n", w, h);
+    if (!s_ready) return true;
+    rsx_room();
+    efbTarget();
+    clearRect(0, 0, w, h, 0xFF000000, 0xFFFFFF, 0xF3);
+    return true;
+}
+bool rendererResize(float scale, int) { return pictureSize(s_wide, scale); }
+bool rendererSetWide(float w) { return pictureSize(w, s_scale); }
+void rendererEfbSize(int* w, int* h) { *w = s_pixW; *h = s_pixH; }
+bool rendererHudEdges() { return s_hudWanted; }
+void rendererSetHudEdges(bool on) {
+    flushBatch();
+    s_hudWanted = on;
+    s_hudEdges = on && wide();
+    hudOver();
+}
+PostSettings postSettings() { return s_post; }
+void postApply(const PostSettings& p) { s_post = p; }
+
+// The piece of the HUD that is being drawn: its outermost part that is not as wide as the screen
+static void hudReanchor() {
+    float now = -1.0f;
+    for (const HudPane& p : s_hudPanes)
+        if (p.x2 - p.x1 < EFB_W * 3 / 4) { now = (p.x1 + p.x2) / 2; break; }
+    if (now == s_hudAnchor) return;
+    if (now < 0.0f || s_hudAnchor < 0.0f || hudOffset(now) != hudOffset(s_hudAnchor)) flushBatch();
+    s_hudAnchor = now;
+}
+static std::vector<bool> s_pieceInHud;
 }  // namespace gx
+
+using namespace gx;
+extern "C" {
+float GXPC_GetWidescreen(void) { return s_wide; }
+void GXPC_SetStretch2D(int on) {
+    if (!wide() || s_stretch2D == (on != 0)) return;
+    flushBatch();
+    s_stretch2D = on != 0;
+}
+void GXPC_SetWide2D(int on) {
+    if (!wide() || s_wide2D == (on != 0)) return;
+    flushBatch();
+    s_wide2D = on != 0;
+}
+void GXPC_SetHud(int on) {
+    if (!s_hudEdges || s_hud == (on != 0)) return;
+    flushBatch();
+    hudOver();
+    s_hud = on != 0;
+}
+void GXPC_HudPaneBegin(float x1, float x2) {
+    if (!s_hud) return;
+    s_hudPanes.push_back(HudPane{std::min(x1, x2), std::max(x1, x2)});
+    hudReanchor();
+}
+void GXPC_HudPaneEnd(void) {
+    if (!s_hud || s_hudPanes.empty()) return;
+    s_hudPanes.pop_back();
+    hudReanchor();
+}
+void GXPC_HudPieceBegin(float x1, float x2) {
+    if (!s_hudEdges) return;
+    s_pieceInHud.push_back(s_hud);
+    GXPC_SetHud(1);
+    GXPC_HudPaneBegin(x1, x2);
+}
+void GXPC_HudPieceEnd(void) {
+    if (!s_hudEdges || s_pieceInHud.empty()) return;
+    GXPC_HudPaneEnd();
+    if (!s_pieceInHud.back()) GXPC_SetHud(0);
+    s_pieceInHud.pop_back();
+}
+}
 
 extern "C" {
 void GXPC_SetNativeCopy(const void* dest, int w, int h) {

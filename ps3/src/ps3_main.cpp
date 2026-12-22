@@ -79,6 +79,7 @@ int main(int, char**) {
     setenv("SMS_DISC_IMAGE", path, 1);
     setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
     setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);
+    setenv("SMS_SETTINGS_SAVE", USRDIR "/menu.txt", 1);
     setenv("SMS_FRAME_RATE", "30", 0);
     mkdir(USRDIR "/save", 0777);
     pthread_attr_t a;

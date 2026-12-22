@@ -242,7 +242,7 @@ void buildBlitVp(VpCode& o) {
 
 // ================================================================= fragment programs
 namespace {
-enum { MOV = 1, MUL, ADD, MAD, DP3, DP4, MIN = 8, MAX, SLT, SGE, SLE, SGT, SNE, SEQ, FRC, FLR, KIL, TEX = 0x17, TXP, RCP = 0x1A, EX2 = 0x1C };
+enum { MOV = 1, MUL, ADD, MAD, DP3, DP4, MIN = 8, MAX, SLT, SGE, SLE, SGT, SNE, SEQ, FRC, FLR, KIL, TEX = 0x17, TXP, RCP = 0x1A, EX2 = 0x1C, LG2 };
 enum { FT, FI, FK };
 enum { X = 1, Y = 2, Z = 4, W = 8, XY = 3, XYZ = 7, XYZW = 15 };
 enum { I_WPOS = 0, I_COL0 = 1, I_TC0 = 4 };
@@ -735,12 +735,27 @@ void buildCopyFp(uint32_t mode, FpCode& o) {
     f.end();
 }
 
-void buildPackFp(uint32_t width, FpCode& o) {
+void buildGammaFp(FpCode& o) {
+    o = FpCode();
+    Fp f{o};
+    f.tex(R_TEX, 0, fin(I_TC0));
+    f.op2(MAX, R_TEX, XYZ, reg(R_TEX), k(1.0f / 4096.0f));  // 0 has no logarithm
+    for (int i = 0; i < 3; i++) {
+        f.op1(LG2, R_A, X, one(reg(R_TEX), i));
+        f.op2(MUL, R_A, X, reg(R_A), one(num(FC_ALPHA), 0));
+        f.op1(EX2, R_B, 1 << i, one(reg(R_A), 0));
+    }
+    f.op1(MOV, R_B, W, k(1.0f));
+    f.op1(MOV, R_OUT, XYZW, reg(R_B));
+    f.end();
+}
+
+void buildPackFp(float width, FpCode& o) {
     o = FpCode();
     Fp f{o};
     static const int part[4] = {W, X, Y, Z};  // in the order of the bytes in memory
     for (int i = 0; i < 4; i++) {
-        f.op2(ADD, R_A, XYZW, fin(I_TC0), k4((float(i) - 1.5f) / float(width), 0, 0, 0));
+        f.op2(ADD, R_A, XYZW, fin(I_TC0), k4((float(i) - 1.5f) / width, 0, 0, 0));
         f.tex(R_TEX, 0, reg(R_A));
         f.op1(MOV, R_OUT, part[i], one(reg(R_TEX), 0));
     }

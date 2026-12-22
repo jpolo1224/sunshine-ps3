@@ -7,15 +7,8 @@
 #include "sms_gx/gx_pc.h"
 
 namespace gx {
-PostSettings postSettings() { return PostSettings(); }
-void postApply(const PostSettings&) {}
-bool rendererResize(float, int) { return false; }
 int rendererMsaa() { return 0; }
 int rendererMaxSamples() { return 0; }
-void rendererEfbSize(int* w, int* h) { *w = 640; *h = 528; }
-bool rendererSetWide(float) { return false; }
-void rendererSetHudEdges(bool) {}
-bool rendererHudEdges() { return false; }
 float textureMaxAniso() { return 1.0f; }
 float textureAniso() { return 1.0f; }
 void textureResetSamplers(float) {}
@@ -70,14 +63,6 @@ void signalFlag(std::atomic<int>& done) { done.store(1); }
 }  // namespace gx
 
 extern "C" {
-float GXPC_GetWidescreen(void) { return 1.0f; }
-void GXPC_SetStretch2D(int) {}
-void GXPC_SetWide2D(int) {}
-void GXPC_SetHud(int) {}
-void GXPC_HudPaneBegin(float, float) {}
-void GXPC_HudPaneEnd(void) {}
-void GXPC_HudPieceBegin(float, float) {}
-void GXPC_HudPieceEnd(void) {}
 void GXPC_SetRawTextures(int) {}
 void GXPC_SettingsMenuOpen(int) {}
 void GXPC_SetKeyHook(GXPCKeyHook) {}

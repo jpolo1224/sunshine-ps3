@@ -48,7 +48,7 @@ static bool runFp(const FpCode& code, const FpIn& e, float out[4]) {  // false: 
             case 16: o[k] = a[k] - floorf(a[k]); break; case 17: o[k] = floorf(a[k]); break;
             case 0x12: { bool kill = false; for (float x : cc) kill |= x <= 0; if (kill) return false; } break;
             case 0x17: case 0x18: o[k] = s_sample ? s_sample(a[0], a[1]) : e.tex[unit][k]; break;
-            case 0x1A: o[k] = 1.0f / a[0]; break; case 0x1C: o[k] = exp2f(a[0]); break;
+            case 0x1A: o[k] = 1.0f / a[0]; break; case 0x1C: o[k] = exp2f(a[0]); break; case 0x1D: o[k] = log2f(a[0]); break;
             default: printf("unknown op %d\n", op); exit(1);
         }
         static const float sc[8] = {1, 2, 4, 8, 1, 0.5f, 0.25f, 0.125f};
@@ -253,4 +253,18 @@ static void packTest() {
     s_sample = nullptr;
     printf("packing: %d wrong\n", bad); if (bad) exit(1);
 }
-int main() { packTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }
+static void gammaTest() {
+    FpCode code; buildGammaFp(code);
+    int bad = 0;
+    for (float power : {0.5f, 1 / 1.3f, 2.0f}) for (int i = 0; i < 256; i++) {
+        FpIn e = {};
+        const float c[4] = {i / 255.0f, (255 - i) / 255.0f, 0.5f, 0.25f};
+        memcpy(e.tex[0], c, 16);
+        e.num[FC_ALPHA][0] = power;
+        float o[4]; runFp(code, e, o);
+        for (int j = 0; j < 3; j++) if (fabsf(o[j] - powf(c[j], power)) > (c[j] > 0 ? 0.002f : 0.017f)) bad++;
+        if (o[3] != 1.0f) bad++;
+    }
+    printf("brightness: %d wrong\n", bad); if (bad) exit(1);
+}
+int main() { packTest(); gammaTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }
