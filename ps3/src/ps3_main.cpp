@@ -23,9 +23,30 @@ unsigned ps3_free_kb(void) {
     lv2syscall1(352, (u64)(uintptr_t)&m);
     return m.avail >> 10;
 }
+static s32 lv2_allocate_address(u64 size, u64 flags, u64 align, u32* at) {
+    lv2syscall4(330, size, flags, align, (u64)(uintptr_t)at);
+    return_to_user_prog(s32);
+}
+static s32 lv2_allocate_shared(u64 key, u64 size, u64 flags, u32* id) {
+    lv2syscall4(332, key, size, flags, (u64)(uintptr_t)id);
+    return_to_user_prog(s32);
+}
+static s32 lv2_map_shared(u32 at, u32 id, u64 flags) {
+    lv2syscall3(334, at, id, flags);
+    return_to_user_prog(s32);
+}
+// The game reads and writes a few fixed addresses at the bottom of a GameCube's memory (0x80000028 is its size),
+// and turns addresses into offsets from 0x80000000 itself. So its memory goes exactly there: the system picks the
+// place, but only 0x80000000 has the alignment asked for.
 void* ps3_game_memory(size_t size) {
-    sys_mem_addr_t at = 0;
-    if (sysMemoryAllocate((size + 0xFFFFF) & ~(size_t)0xFFFFF, SYS_MEMORY_PAGE_SIZE_1M, &at) != 0) return NULL;
+    u32 at = 0, id = 0;
+    size = (size + 0xFFFFF) & ~(size_t)0xFFFFF;
+    int r = lv2_allocate_address(0x10000000, 0x400 | 0xF, 0x80000000u, &at);  // 1 MB pages, open to the RSX and SPUs
+    if (r || at != 0x80000000u) { port_log("[ps3] no address space at 0x80000000: %x, got %x\n", r, at); return NULL; }
+    r = lv2_allocate_shared(0xFFFF000000000000ull, size, 0x400, &id);  // no key: ours alone
+    if (r) { port_log("[ps3] no memory for the game (%u KB): %x\n", (unsigned)(size >> 10), r); return NULL; }
+    r = lv2_map_shared(at, id, 0x40000);  // to read and write
+    if (r) { port_log("[ps3] cannot map the game's memory: %x\n", r); return NULL; }
     void* p = (void*)(uintptr_t)at;
     memset(p, 0, size);
     return p;
