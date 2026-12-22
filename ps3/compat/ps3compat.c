@@ -321,7 +321,7 @@ int pthread_cancel(pthread_t t) { (void)t; return ENOSYS; }
 
 int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) { (void)a; c->id = 0; c->ready = 0; return 0; }
 int pthread_cond_destroy(pthread_cond_t *c) { if (c->ready) sysCondDestroy(c->id); c->ready = 0; return 0; }
-int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, u64 usec) {
 	if (!c->ready) {
 		sys_cond_attr_t attr;
 		memset(&attr, 0, sizeof(attr));
@@ -329,9 +329,30 @@ int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
 		if (sysCondCreate(&c->id, m->id, &attr) != 0) return EAGAIN;
 		c->ready = 1;
 	}
-	return sysCondWait(c->id, 0) ? EINVAL : 0;
+	s32 r = sysCondWait(c->id, usec);
+	return r == 0 ? 0 : usec ? ETIMEDOUT : EINVAL;
 }
 /* Not ready means nobody has ever waited, so there is nobody to wake. */
+int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) { return cond_wait(c, m, 0); }
+int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until) {
+	struct timespec now;
+	clock_gettime(CLOCK_REALTIME, &now);
+	int64_t usec = (int64_t)(until->tv_sec - now.tv_sec) * 1000000 + (until->tv_nsec - now.tv_nsec) / 1000;
+	return cond_wait(c, m, usec > 0 ? (u64)usec : 1); /* 0 would wait for ever */
+}
+pthread_t pthread_self(void) { return current_thread; }
+int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
+int clock_nanosleep(clockid_t clk, int flags, const struct timespec *t, struct timespec *left) {
+	int64_t usec = (int64_t)t->tv_sec * 1000000 + t->tv_nsec / 1000;
+	(void)left;
+	if (flags & TIMER_ABSTIME) {
+		struct timespec now;
+		clock_gettime(clk, &now);
+		usec -= (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+	}
+	if (usec > 0) sysUsleep((u64)usec);
+	return 0;
+}
 int pthread_cond_signal(pthread_cond_t *c) { return c->ready && sysCondSignal(c->id) ? EINVAL : 0; }
 int pthread_cond_broadcast(pthread_cond_t *c) { return c->ready && sysCondBroadcast(c->id) ? EINVAL : 0; }
 

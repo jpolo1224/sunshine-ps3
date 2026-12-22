@@ -4,6 +4,9 @@ on:
   push:
     paths: ['tools/**', 'ps3/**', '.github/workflows/survey.yml']
   workflow_dispatch:
+    inputs:
+      kinds:
+        default: game|plat|gx
 concurrency:
   group: survey
   cancel-in-progress: true
@@ -22,9 +25,11 @@ jobs:
           git init -q ext/sms-pc-port && cd ext/sms-pc-port
           git fetch -q --depth 1 https://github.com/chasem-dev/sms-pc-port $PORT_REF && git checkout -q FETCH_HEAD
           git config --global --add safe.directory '*'
-          git submodule update -q --init --depth 1 decomp
+          git submodule update -q --init --depth 1 decomp sdk
       - name: Survey
         shell: bash
+        env:
+          KINDS: ${{ inputs.kinds || 'plat|gx' }}
         run: bash tools/survey.sh "$PWD" 2>&1 | tee survey.log
       - uses: actions/upload-artifact@v4
         if: always()

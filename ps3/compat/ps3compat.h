@@ -9,6 +9,11 @@
 #undef FD_SETSIZE
 #define FD_SETSIZE 2048
 
+/* The toolkit's 64-bit names are long, the game's are long long: C++ keeps them apart. The toolkit's
+ * own declarations use these names instead, and the plain ones stay free for the game's headers. */
+#define s64 ps3sdk_s64
+#define u64 ps3sdk_u64
+#include <ppu-types.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <errno.h>
@@ -19,6 +24,14 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <time.h>
+#include <sys/thread.h>
+#include <sys/mutex.h>
+#include <sys/cond.h>
+#include <sys/systime.h>
+#ifdef SMS_PORT_SOURCE
+#undef s64
+#undef u64
+#endif
 
 /* lv2 has no IPv6. The types exist so IPv6-aware code compiles; socket(AF_INET6) then fails and
  * that code falls back to IPv4, as it does on any IPv4-only host. */
@@ -50,6 +63,12 @@ struct sockaddr_storage {
 	char __ss_pad[126];
 } __attribute__((aligned(8)));
 
+#ifndef TIMER_ABSTIME
+#define TIMER_ABSTIME 4
+#endif
+#ifndef IN6_IS_ADDR_LOOPBACK
+#define IN6_IS_ADDR_LOOPBACK(a) (!__builtin_memcmp((a), "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1", 16))
+#endif
 #ifndef CLOCK_REALTIME
 #define CLOCK_REALTIME 1
 #endif
@@ -104,6 +123,7 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_
                 char *serv, socklen_t servlen, int flags);
 const char *gai_strerror(int err);
 int clock_gettime(clockid_t clk, struct timespec *ts);
+int clock_nanosleep(clockid_t clk, int flags, const struct timespec *t, struct timespec *left);
 
 #ifdef __cplusplus
 }

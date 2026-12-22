@@ -21,6 +21,8 @@ typedef struct { int detached; size_t stack; } pthread_attr_t;
 
 /* lv2 ties a condition variable to one mutex, so it is made at the first wait. */
 typedef struct { u32 id; volatile int ready; } pthread_cond_t;
+#define PTHREAD_COND_INITIALIZER { 0, 0 }
+struct timespec;
 #include <sched.h>
 #ifndef PTHREAD_EXPLICIT_SCHED
 #define PTHREAD_EXPLICIT_SCHED 2
@@ -48,6 +50,9 @@ int pthread_detach(pthread_t t);
 int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);
 int pthread_cond_destroy(pthread_cond_t *c);
 int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m); /* with the mutex held, as for signal */
+int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until); /* until: CLOCK_REALTIME */
+pthread_t pthread_self(void); /* NULL on a thread pthread_create did not start */
+int pthread_equal(pthread_t a, pthread_t b);
 int pthread_cond_signal(pthread_cond_t *c);
 int pthread_cond_broadcast(pthread_cond_t *c);
 /* Scheduling policies do not exist on lv2: these report failure and callers use the default. */
