@@ -15,7 +15,6 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 extern void SMS_main(void);
 extern "C" void port_init(int argc, char** argv);
 extern "C" void port_log(const char* fmt, ...);
-int port_setenv(const char* name, const char* value, int overwrite);
 
 #define USRDIR "/dev_hdd0/game/SMSPS3001/USRDIR"
 
@@ -56,10 +55,10 @@ int main(int, char**) {
     }
     if (!path[0]) { port_log("[ps3] no disc image: put yours at " USRDIR "/sunshine.iso\n"); return 1; }
     port_log("[ps3] disc image %s\n", path);
-    port_setenv("SMS_DISC_IMAGE", path, 1);
-    port_setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
-    port_setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);
-    port_setenv("SMS_FRAME_RATE", "30", 0);
+    setenv("SMS_DISC_IMAGE", path, 1);
+    setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
+    setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);
+    setenv("SMS_FRAME_RATE", "30", 0);
     mkdir(USRDIR "/save", 0777);
     pthread_attr_t a;
     pthread_attr_init(&a);

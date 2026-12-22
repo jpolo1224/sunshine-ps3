@@ -7,3 +7,5 @@ out/
 *.pkg
 *.elf
 .DS_Store
+disc/
+*.rvz

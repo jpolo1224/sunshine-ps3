@@ -2,7 +2,7 @@ name: build
 # Sunshine for PS3. No disc image is used here and none is in the result: the player adds their own.
 on:
   push:
-    paths: ['tools/**', 'ps3/**', '.github/workflows/build.yml']
+    paths: ['tools/**', 'ps3/**', 'game.mk', '.github/workflows/build.yml']
   workflow_dispatch:
 concurrency:
   group: build
@@ -67,12 +67,19 @@ jobs:
         run: |
           mkdir -p build/o; for t in objs/*/objs.tar; do tar xf $t -C build/o; done
           bash tools/build.sh "$PWD" link 2>&1 | tee build.log
+          test -f sunshine.elf
+          mkdir -p pkgfiles/USRDIR
+          # nothing from the disc may ever ship
+          if find pkgfiles -iname '*.iso' -o -iname '*.gcm' -o -iname '*.ciso' -o -iname '*.rvz' -o -iname '*.szs' -o -iname '*.dol' | grep .; then echo 'disc data in the package'; exit 1; fi
+          make -f game.mk sunshine.pkg 2>&1 | tee -a build.log
+          test -f sunshine.pkg
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sunshine
           path: |
             sunshine.elf
+            sunshine.pkg
             build.log
             build/link.log
             build/missing.txt
