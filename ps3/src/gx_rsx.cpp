@@ -613,7 +613,7 @@ static void scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     state(NV40TCL_SCISSOR_HORIZ + 4, h << 16 | y);
 }
 
-static uint32_t s_frontFace = 0x900;  // the value that makes what is clockwise on the screen a front (findFront)
+static uint32_t s_culls;  // what the game wants left out
 static bool applyState() {  // false: nothing of it can be seen
     const uint32_t tl = g.bp[BP_SCISSOR_TL], br = g.bp[BP_SCISSOR_BR];
     const int x0 = std::max(0, int((tl >> 12) & 0x7FF) - 342), y0 = std::max(0, int(tl & 0x7FF) - 342);
@@ -626,11 +626,9 @@ static bool applyState() {  // false: nothing of it can be seen
 
     const uint32_t cull = (g.bp[BP_GENMODE] >> 14) & 3;
     const bool culls = cull && s_class == PRIM_TRIS && !s_widened;
-    state(NV40TCL_CULL_FACE_ENABLE, culls);
-    if (culls) {
-        rsx_reg(NV40TCL_FRONT_FACE, s_frontFace);
-        state(NV40TCL_CULL_FACE, cull == 1 ? 0x405 : cull == 2 ? 0x404 : 0x408);
-    }
+    s_culls = culls ? cull : 0;
+    state(NV40TCL_CULL_FACE_ENABLE, cull == 3 && culls);  // sides are not left out until it is known which is which
+    if (culls) state(NV40TCL_CULL_FACE, 0x408);
 
     const uint32_t z = g.bp[BP_ZMODE];
     state(NV40TCL_DEPTH_TEST_ENABLE, z & 1);
@@ -918,19 +916,24 @@ void flushBatch() {
         state(NV40TCL_COLOR_MASK, 0);
         state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
     }
-    if (tracedFrame()) {  // how many pixels it reaches, and how many without culling
-        rsx_count();
-        draw();
-        const uint32_t seen = rsx_counted();
-        uint32_t open = seen;
-        if (!seen && s_value[NV40TCL_CULL_FACE_ENABLE >> 2]) {
-            state(NV40TCL_CULL_FACE_ENABLE, 0);
+    draw();
+    if (tracedFrame() && (s_culls == 1 || s_culls == 2)) {  // how many pixels each way of culling leaves, unseen
+        const uint32_t mask = s_value[NV40TCL_COLOR_MASK >> 2], zwrite = s_value[NV40TCL_DEPTH_WRITE_ENABLE >> 2];
+        state(NV40TCL_COLOR_MASK, 0);
+        state(NV40TCL_DEPTH_WRITE_ENABLE, 0);
+        static const uint16_t ways[6][2] = {{0, 0}, {0x900, 0x405}, {0x901, 0x405}, {0x900, 0x404}, {0x901, 0x404}, {0, 0}};
+        uint32_t n[6];
+        for (int i = 0; i < 6; i++) {
+            state(NV40TCL_CULL_FACE_ENABLE, ways[i][0] != 0);
+            if (ways[i][0]) { state(NV40TCL_FRONT_FACE, ways[i][0]); state(NV40TCL_CULL_FACE, ways[i][1]); }
             rsx_count();
             draw();
-            open = rsx_counted();
+            n[i] = rsx_counted();
         }
-        port_log("[draw]    pixels %u, unculled %u\n", seen, open);
-    } else draw();
+        port_log("[draw]    pixels: all %u, cw-back %u, ccw-back %u, cw-front %u, ccw-front %u, all %u\n", n[0], n[1], n[2], n[3], n[4], n[5]);
+        state(NV40TCL_COLOR_MASK, mask);
+        state(NV40TCL_DEPTH_WRITE_ENABLE, zwrite);
+    }
     s_frameDraws++;
     s_frameVertices += s_count + s_arenaVertices;
     if (!(s_frameDraws & 15)) rsx_submit();
@@ -1073,26 +1076,6 @@ void executeCopy(uint32_t ctrl) {
     countFrame();
 }
 
-// Draws a clockwise square with its back left out, to see which of the two settings shows it
-static void findFront() {
-    blit(s_flatFp, false, false, 0, 0, 64, 64, 0, 0, 64, 64, EFB_W, EFB_H);
-    state(NV40TCL_DEPTH_TEST_ENABLE, 1);  // pixels are counted by the depth test
-    state(NV40TCL_DEPTH_FUNC, 0x207);
-    state(NV40TCL_CULL_FACE_ENABLE, 1);
-    state(NV40TCL_CULL_FACE, 0x405);
-    uint32_t seen[2];
-    for (uint32_t i = 0; i < 2; i++) {
-        rsx_reg(NV40TCL_FRONT_FACE, 0x900 + i);
-        rsx_count();
-        rsx_reg(NV40TCL_BEGIN_END, 8);
-        rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
-        rsx_reg(NV40TCL_BEGIN_END, 0);
-        seen[i] = rsx_counted();
-    }
-    if (!seen[0] && seen[1]) s_frontFace = 0x901;
-    port_log("[gx] a clockwise square: %u pixels as 900, %u as 901; fronts are %x\n", seen[0], seen[1], s_frontFace);
-}
-
 static bool start() {
     if (!rsx_open()) return false;
     void* arena;
@@ -1127,7 +1110,6 @@ static bool start() {
     state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0);
     state(NV40TCL_CLIP_PLANE_ENABLE, 0);
     for (int i = 0; i < 16; i++) { state(NV40TCL_VTXFMT(i), 2); state(NV40TCL_VTXBUF_ADDRESS(i), 0); }
-    findFront();
     clearRect(0, 0, EFB_W, EFB_H, 0xFF000000, 0xFFFFFF, 0xF3);
     return true;
 }
