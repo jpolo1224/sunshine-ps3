@@ -2,6 +2,7 @@
 // means, when a cached texture is stale, how batches are put together) follow sms-pc-port's OpenGL renderer
 // (MIT, platform/gx/src/gx_render.cpp and gx_texture.cpp); the programs come from gx_tev.cpp.
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include <unordered_map>
@@ -24,6 +25,12 @@ double g_flushSeconds;
 enum { EFB_W = 640, EFB_H = 528, EFB_PITCH = 1280 * 4, EFB_LINES = 792, ARENA_BYTES = 24 << 20, VP_SLOTS = 512 };
 static bool s_ready;
 static uint32_t s_efb, s_zeta, s_noZeta, s_noZetaPitch;
+// With MSAA the game draws into buffers of 2 pixels side by side, or 2 x 2, for each of its own; s_efb is then where the
+// finished picture is put together
+static uint32_t s_samples, s_multi, s_multiZeta;
+static void *s_multiData, *s_multiZetaData;
+static uint32_t acrossOf(uint32_t samples) { return samples ? 2 : 1; }
+static uint32_t downOf(uint32_t samples) { return samples == 4 ? 2 : 1; }
 static uint32_t s_frameDraws, s_frameVertices, s_frameCopies, s_uploads, s_dropped;
 
 bool rendererReady() { return s_ready; }
@@ -210,6 +217,7 @@ struct TexEntry {
     uint64_t dataHash = 0, tlutHash = 0;
     uint32_t gen = 0, clock = 0, frame = 0, drawn = 0, bytes = 0;
     bool hashAlways = false;
+    bool effect = false;  // its smaller levels are pictures of their own
 };
 struct Copy { void* data; TexView view; int w, h; uint32_t offset, pitch, clock, bytes; bool outside; uint64_t mark; };
 // Writes are only known of in the game's 64 MB. What is copied to the program's own memory, as the screen wipes do, is
@@ -299,6 +307,36 @@ static inline uint32_t spread(uint32_t v) {
     return (v | v << 1) & 0x55555555;
 }
 
+// Whether the smaller levels are far from reductions of the ones above them (gx_texture.cpp's mipLevelDiff, from 128 down)
+static bool ownLevels(const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
+    static std::vector<uint8_t> above, now;
+    float sum = 0;
+    uint32_t n = 0;
+    for (uint32_t l = 0; l < levels; l++) {
+        const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+        if (std::max(lw, lh) <= 128) {
+            now.resize(size_t(lw) * lh * 4);
+            decodeTexture(src, fmt, lw, lh, tlut, tlutFmt, now.data());
+            if (!above.empty()) {
+                const uint32_t pw = std::max(1u, w >> (l - 1)), ph = std::max(1u, h >> (l - 1));
+                uint32_t off = 0;
+                for (uint32_t y = 0; y < lh; y++)
+                    for (uint32_t x = 0; x < lw; x++) {
+                        const uint32_t x0 = std::min(2 * x, pw - 1), x1 = std::min(2 * x + 1, pw - 1), y0 = std::min(2 * y, ph - 1), y1 = std::min(2 * y + 1, ph - 1);
+                        const uint8_t *a = &above[(y0 * pw + x0) * 4], *b = &above[(y0 * pw + x1) * 4], *c = &above[(y1 * pw + x0) * 4], *d = &above[(y1 * pw + x1) * 4];
+                        for (int i = 0; i < 4; i++) off += uint32_t(abs((a[i] + b[i] + c[i] + d[i] + 2) / 4 - int(now[(y * lw + x) * 4 + i])));
+                    }
+                sum += float(off) / (float(lw) * lh * 4);
+                n++;
+            }
+            above.swap(now);
+        }
+        src += texLevelBytes(fmt, lw, lh);
+    }
+    above.clear();
+    return n && sum / n > 14.0f;
+}
+
 static bool upload(TexEntry& e, const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
     static std::vector<uint8_t> buf;
     const bool pow2 = !(w & (w - 1)) && !(h & (h - 1));
@@ -306,6 +344,7 @@ static bool upload(TexEntry& e, const uint8_t* src, uint32_t fmt, uint32_t w, ui
     s_texChanged = true;
     retire(e.data);
     e.data = nullptr;
+    e.effect = pow2 && levels > 1 && ownLevels(src, fmt, w, h, levels, tlut, tlutFmt);
     uint32_t offset;
     if (fmt == 14 && pow2 && toDxt1(src, w, h, levels, buf)) {
         if (!(e.data = textureRoom(uint32_t(buf.size()), &offset))) return false;
@@ -352,7 +391,11 @@ static void setTexture(int unit, const TexView& v, uint32_t wrap, uint32_t contr
 }
 static const uint32_t PLAIN_WRAP = 3 | 3 << 8 | 3 << 16, TEX_ON = 1u << 31, CONV = 1 << 13;
 
-static void bindSampled(int unit, const TexView& v, uint32_t mode0, uint32_t mode1, uint32_t levels) {
+static uint32_t aniso();
+// A texture whose smaller levels are pictures of their own, as the sea's sparkles are, shows each at the distance it has on
+// the GameCube: its level follows how much larger the picture is, and it is not filtered further. A copy (`exact`) neither.
+static float s_aniso = 0.0f;
+static void bindSampled(int unit, const TexView& v, uint32_t mode0, uint32_t mode1, uint32_t levels, bool effect = false, bool exact = false) {
     static const uint8_t wrap[4] = {3, 1, 2, 1};
     const uint32_t mag = (mode0 >> 4) & 1 ? 2 : 1, mf = (mode0 >> 5) & 7, lin = mf >> 2, mip = mf & 3;
     uint32_t min = lin ? 2 : 1, minLod = 0, maxLod = 0, bias = 0;
@@ -360,11 +403,13 @@ static void bindSampled(int unit, const TexView& v, uint32_t mode0, uint32_t mod
         min = mip == 1 ? (lin ? 4 : 3) : (lin ? 6 : 5);
         minLod = (mode1 & 0xFF) << 4;  // sixteenths, to 4.8
         maxLod = std::min(((mode1 >> 8) & 0xFF) << 4, (levels - 1) << 8);
-        bias = uint32_t(int8_t((mode0 >> 9) & 0xFF) * 8) & 0x1FFF;
+        bias = uint32_t(int8_t((mode0 >> 9) & 0xFF) * 8 + (effect ? int(log2f(s_scale) * 256.0f) : 0)) & 0x1FFF;
     }
-    setTexture(unit, v, wrap[mode0 & 3] | wrap[(mode0 >> 2) & 3] << 8 | 3 << 16, TEX_ON | minLod << 19 | maxLod << 7,
+    setTexture(unit, v, wrap[mode0 & 3] | wrap[(mode0 >> 2) & 3] << 8 | 3 << 16, TEX_ON | minLod << 19 | maxLod << 7 | (lin && !effect && !exact ? aniso() : 0),
                mag << 24 | min << 16 | CONV | bias);
 }
+
+static uint32_t aniso() { return s_aniso >= 16 ? 7 << 4 : s_aniso >= 8 ? 4 << 4 : s_aniso >= 4 ? 2 << 4 : s_aniso >= 2 ? 1 << 4 : 0; }
 
 static void bindMap(int map, float* outW, float* outH) {
     const uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)], mode1 = g.bp[bpTexReg(BP_TX_MODE1, map)],
@@ -376,7 +421,7 @@ static void bindMap(int map, float* outW, float* outH) {
     auto ci = s_copies.find(ptr);
     if (ci != s_copies.end() && !notYetWhole(ptr)) {
         const Copy& c = ci->second;
-        if (c.outside ? markOf(ptr, c.bytes) == c.mark : unwrittenSince(ptr, c.bytes, c.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1); return; }
+        if (c.outside ? markOf(ptr, c.bytes) == c.mark : unwrittenSince(ptr, c.bytes, c.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1, false, true); return; }
         retire(ci->second.data);  // the game put something else there
         s_copies.erase(ci);
     }
@@ -421,7 +466,7 @@ static void bindMap(int map, float* outW, float* outH) {
         bindSampled(map, s_white, mode0, 0, 1);
         return;
     }
-    bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15);
+    bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15, e.effect);
 }
 
 unsigned efbCopyLookup(const void* addr, int* w, int* h) {
@@ -615,13 +660,16 @@ static void widenLines() {
 }
 
 // ------------------------------------------------------------------ state
-static void setTarget(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h) {
-    rsx_target(colour, pitch, depth, depthPitch, w, h);
+static void setTarget(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h, uint32_t samples = 0) {
+    rsx_target(colour, pitch, depth, depthPitch, w, h, samples);
     rsx_cmd(NV40TCL_VIEWPORT_HORIZ, 2);
     rsx_word(w << 16);
     rsx_word(h << 16);
 }
-static void efbTarget() { setTarget(s_efb, EFB_PITCH, s_zeta, EFB_PITCH, s_pixW, s_pixH); }
+static void efbTarget() {
+    if (s_samples) setTarget(s_multi, EFB_PITCH * 2, s_multiZeta, EFB_PITCH * 2, s_pixW, s_pixH, s_samples);
+    else setTarget(s_efb, EFB_PITCH, s_zeta, EFB_PITCH, s_pixW, s_pixH);
+}
 
 static void viewport(float sx, float sy, float sz, float ox, float oy, float oz) {
     const float v[8] = {ox, oy, oz, 0, sx, sy, sz, 0};
@@ -1011,7 +1059,7 @@ static void clearRect(int x, int y, int w, int h, uint32_t colour, uint32_t dept
 }
 
 // Draws the EFB's rectangle (x, y, w, h), in its pixels, over one of the current target
-static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH, const float (*num)[4] = nullptr) {
+static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH, const float (*num)[4] = nullptr, bool whole = false) {
     static const float none[FC_COUNT][4] = {};
     rsx_room();
     rsx_ring_reserve(32768);
@@ -1026,7 +1074,10 @@ static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w
     viewport(targetW * 0.5f, targetH * 0.5f, 0.5f, targetW * 0.5f, targetH * 0.5f, 0.5f);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);  // what is still being drawn there
     rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
-    setTexture(0, makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, s_pixW, s_pixH, EFB_PITCH), PLAIN_WRAP, TEX_ON,
+    // between its samples, a filtered read of the picture is their average
+    const uint32_t n = whole ? 0 : s_samples;
+    setTexture(0, n ? makeView(depth ? s_multiZeta : s_multi, F_LINEAR, 1, s_pixW * 2, s_pixH * downOf(n), EFB_PITCH * 2)
+                    : makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, s_pixW, s_pixH, EFB_PITCH), PLAIN_WRAP, TEX_ON,
                (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV);
     useVp(s_blitVp);
     useFp(fp, num ? num : none);
@@ -1086,7 +1137,7 @@ uint32_t pixMetricRead() {
     const Count& before = s_counts[half ^ 1][slot];
     const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
     const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
-    const uint32_t n = uint32_t(seen / (s_scale * s_scale) + 0.5f);
+    const uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
     return s_lastCount = n + s_countedTriangles * 4;
 }
 
@@ -1194,7 +1245,8 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     Part p = partOf(x, y, w, h);
     int ow = std::max(1, half ? (p.x1 - p.x0) / 2 : p.x1 - p.x0), oh = std::max(1, half ? (p.y1 - p.y0) / 2 : p.y1 - p.y0);
     const auto map = s_maps.find(g.copyDest);
-    if (map != s_maps.end() && map->second.w == gw && map->second.h == gh) {  // each goes into the next: always its own size
+    const bool ofGoop = map != s_maps.end() && map->second.w == gw && map->second.h == gh;
+    if (ofGoop) {  // each goes into the next: always its own size
         ow = gw;
         oh = gh;
     } else {
@@ -1219,7 +1271,7 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     const uint32_t mode = fmt | (((ctrl >> 15) & 3) == 3 ? 16 : 0) | (depth ? 32 : 0) | (pix != 1 ? 64 : 0);
     rsx_room();
     setTarget(c.offset, pitch, s_noZeta, s_noZetaPitch, ow, oh);
-    blit(copyFp(mode), depth, half && !depth, p.x, p.y, p.w, p.h, 0, 0, ow, oh, ow, oh);
+    blit(copyFp(mode), depth, (half || (s_samples && !ofGoop)) && !depth, p.x, p.y, p.w, p.h, 0, 0, ow, oh, ow, oh);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     s_texChanged = true;
     if (fmt == 8 && !half && !depth) bringBack(static_cast<uint8_t*>(const_cast<void*>(static_cast<const void*>(g.copyDest))), p.x, p.y, w, h);
@@ -1255,20 +1307,32 @@ static void show(int x, int y, int w, int h) {
     int pw = std::min(int(gScreenH * 4 / 3 * s_wide + 0.5f), int(gScreenW));  // its shape, in the middle
     if (gScreenH < 700 || s_post.aspect == 1 || int(gScreenW) - pw < 4) pw = gScreenW;
     const Part p = partOf(x, y, w, h);
-    float num[FC_COUNT][4] = {};
-    num[FC_ALPHA][0] = 1.0f / s_post.gamma;
-    static FpEntry gammaFp;
-    if (gammaFp.code.words.empty()) buildGammaFp(gammaFp.code);
+    static FpEntry showFps[8];
+    if (showFps[0].code.words.empty()) for (uint32_t i = 0; i < 8; i++) buildShowFp(i, showFps[i].code);
     rsx_room();
+    if (s_samples) {  // the samples become pixels first
+        setTarget(s_efb, EFB_PITCH, s_noZeta, s_noZetaPitch, s_pixW, s_pixH);
+        blit(showFps[0], false, true, 0, 0, float(s_pixW), float(s_pixH), 0, 0, s_pixW, s_pixH, s_pixW, s_pixH);
+        rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
+        rsx_room();
+    }
+    float num[FC_COUNT][4] = {};
+    const float size[4] = {float(s_pixW), float(s_pixH), 1.0f / s_pixW, 1.0f / s_pixH};
+    memcpy(num[FC_SIZE], size, 16);
+    num[FC_ALPHA][0] = 1.0f / s_post.gamma;
+    num[FC_ALPHA][1] = std::max(1.0f, float(pw) / std::max(1, p.x1 - p.x0));
+    num[FC_ALPHA][2] = std::max(1.0f, float(gScreenH) / std::max(1, p.y1 - p.y0));
+    for (int i = 0; i < 2; i++) num[FC_FOG][i] = 0.5f - 0.5f / num[FC_ALPHA][1 + i];
+    const uint32_t how = (s_post.filter == 2 ? SHOW_SHARP : 0) | (s_post.fxaa ? SHOW_FXAA : 0) | (s_post.gamma != 1.0f ? SHOW_GAMMA : 0);
     setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
-    const auto present = [&](FpEntry& fp) {
-        blit(fp, false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0), (gScreenW - pw) / 2, 0, pw, gScreenH,
-             gScreenW, gScreenH, num);
+    const auto present = [&](uint32_t mode) {
+        blit(showFps[mode], false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0), (gScreenW - pw) / 2, 0, pw, gScreenH,
+             gScreenW, gScreenH, num, true);
     };
-    // the first frames use both programs, so that an emulator has compiled the other one by the time brightness is changed
-    if (g_displayFrames < 3) present(s_post.gamma != 1.0f ? copyFp(6 | 64) : gammaFp);
-    present(s_post.gamma != 1.0f ? gammaFp : copyFp(6 | 64));
+    // the first frames use every program, so that an emulator has compiled them by the time a setting is changed
+    if (g_displayFrames < 3) for (uint32_t i = 0; i < 8; i++) if (i != how) present(i);
+    present(how);
     s_counting = false;
     rsx_show();
     putArrived();
@@ -1349,10 +1413,37 @@ static bool start() {
 
 // ------------------------------------------------------------------ what the settings menu changes
 static void hudOver() { s_hud = false; s_hudPanes.clear(); s_hudAnchor = -1.0f; }
-static bool pictureSize(float wideNow, float scale) {
+// Buffers for so many samples; what there was stays when there is no room
+static bool multisample(uint32_t samples) {
+    if (samples == s_samples) return true;
+    void *colour = nullptr, *zeta = nullptr;
+    uint32_t colourAt = 0, zetaAt = 0;
+    if (samples) {
+        const uint32_t bytes = EFB_PITCH * acrossOf(samples) * EFB_LINES * downOf(samples);
+        colour = textureRoom(bytes, &colourAt);
+        zeta = colour ? textureRoom(bytes, &zetaAt) : nullptr;
+        if (!zeta) {
+            if (colour) rsx_free(colour);
+            s_texChanged = true;
+            port_log("[gx] no room for %ux MSAA\n", samples);
+            return false;
+        }
+    }
+    retire(s_multiData);
+    retire(s_multiZetaData);
+    s_multiData = colour;
+    s_multiZetaData = zeta;
+    s_multi = colourAt;
+    s_multiZeta = zetaAt;
+    s_samples = samples;
+    return true;
+}
+static bool pictureSize(float wideNow, float scale, uint32_t samples) {
     const int w = int(lroundf(EFB_W * wideNow * scale)), h = int(lroundf(EFB_H * scale));
     if (w * 4 > EFB_PITCH || h > EFB_LINES || wideNow < 1.0f || scale < 1.0f) return false;
     flushBatch();
+    if (s_ready && !multisample(samples)) return false;
+    s_texChanged = true;
     s_wide = wideNow;
     s_scale = scale;
     s_pixW = w;
@@ -1363,15 +1454,24 @@ static bool pictureSize(float wideNow, float scale) {
     s_hudEdges = s_hudWanted && wide();
     s_stretch2D = s_wide2D = false;
     hudOver();
-    port_log("[gx] drawing %d x %d\n", w, h);
+    port_log("[gx] drawing %d x %d, %u samples\n", w, h, std::max(s_samples, 1u));
     if (!s_ready) return true;
     rsx_room();
     efbTarget();
     clearRect(0, 0, w, h, 0xFF000000, 0xFFFFFF, 0xF3);
     return true;
 }
-bool rendererResize(float scale, int) { return pictureSize(s_wide, scale); }
-bool rendererSetWide(float w) { return pictureSize(w, s_scale); }
+bool rendererResize(float scale, int msaa) { return pictureSize(s_wide, scale, msaa >= 4 ? 4 : msaa >= 2 ? 2 : 0); }
+bool rendererSetWide(float w) { return pictureSize(w, s_scale, s_samples); }
+int rendererMsaa() { return int(s_samples); }
+int rendererMaxSamples() { return 4; }
+float textureMaxAniso() { return 16.0f; }
+float textureAniso() { return s_aniso; }
+void textureResetSamplers(float v) {
+    flushBatch();
+    s_aniso = v;
+    s_texChanged = true;
+}
 void rendererEfbSize(int* w, int* h) { *w = s_pixW; *h = s_pixH; }
 bool rendererHudEdges() { return s_hudWanted; }
 void rendererSetHudEdges(bool on) {

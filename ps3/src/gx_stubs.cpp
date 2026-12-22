@@ -7,11 +7,6 @@
 #include "sms_gx/gx_pc.h"
 
 namespace gx {
-int rendererMsaa() { return 0; }
-int rendererMaxSamples() { return 0; }
-float textureMaxAniso() { return 1.0f; }
-float textureAniso() { return 1.0f; }
-void textureResetSamplers(float) {}
 bool platformHasWindow() { return false; }
 int platformVsync() { return 1; }
 bool platformSetVsync(int) { return true; }

@@ -91,17 +91,23 @@ for f in ('platform/os/crash_info.cpp', 'platform/trace/trace.cpp', 'src/port_ma
 edit('platform/gx/src/gx_settings.cpp',
      ('const float kScales[] = {1, 2, 3, 4};', 'const float kScales[] = {1, 1.5f};'),
      ('if (v == 1.0f) snprintf(out, n, "Native");', 'if (v == 1.0f) snprintf(out, n, "Native");\n    else if (v == 1.5f) snprintf(out, n, "HD");'),
-     ('{"Keep", "Stretch", "Whole Multiples"}', '{"Keep", "Stretch"}'))
+     ('{"Keep", "Stretch", "Whole Multiples"}', '{"Keep", "Stretch"}'),
+     ('{"Bilinear", "Sharp", "Nearest", "FSR 1", "NIS"}', '{"Smooth", "Sharp"}'),
+     ('kFilterCodes[] = {0, 2, 1, 3, 4}', 'kFilterCodes[] = {0, 2}'))
 edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
 edit('platform/misc/port_settings.cpp',
      ('void build() {\n', '''const PortSetting* onPs3(const PortSetting* s) {
     static const char* const kHidden[] = {
-        "graphicsPreset", "msaa", "fxaa", "anisotropic", "sharpen", "presentFilter", "fsrMode", "fullscreen", "fullscreenMode",
+        "graphicsPreset", "sharpen", "fsrMode", "fullscreen", "fullscreenMode",
         "exclusiveResolution", "display", "colorSpace", "gameGamma", "displayGamma", "vsync", "overlay", "mouseCamera", "rawMouse",
         "closeCameraMouse", "mouseSensitivity", "fluddTrigger", "softTrigger", "preciseTimer", "specialShines", "promptPad",
         "textures", "textureLoading", "shaderWarmup", "mpCollision"};
     static const struct { const char *id, *name, *hint; } kSaid[] = {
         {"resolution", nullptr, "HD draws a sharper picture. Native is the GameCube's own."},
+        {"msaa", nullptr, "Smooths the edges of shapes. 4x is smoother, 2x is lighter."},
+        {"fxaa", nullptr, "Smooths every jagged edge, fences too, and softens the picture a little."},
+        {"anisotropic", "Texture Filtering", "Keeps textures sharp at a slant, such as the ground ahead of Mario."},
+        {"presentFilter", "Upscaler", "How the picture is enlarged to the screen. Sharp keeps its pixels crisp."},
         {"aspect", nullptr, "Keep the picture's shape, or stretch it over the whole screen."},
         {"frameRate", nullptr, "Gameplay frames per second, from the next area."},
         {"invertCameraX", nullptr, "Flips the right stick left and right."},

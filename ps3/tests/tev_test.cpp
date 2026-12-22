@@ -254,7 +254,7 @@ static void packTest() {
     printf("packing: %d wrong\n", bad); if (bad) exit(1);
 }
 static void gammaTest() {
-    FpCode code; buildGammaFp(code);
+    FpCode code; buildShowFp(SHOW_GAMMA, code);
     int bad = 0;
     for (float power : {0.5f, 1 / 1.3f, 2.0f}) for (int i = 0; i < 256; i++) {
         FpIn e = {};
@@ -267,4 +267,66 @@ static void gammaTest() {
     }
     printf("brightness: %d wrong\n", bad); if (bad) exit(1);
 }
-int main() { packTest(); gammaTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }
+// FXAA against the same steps written plainly, and the crisp enlargement against what it is meant to give
+static const int SW = 64, SH = 48;
+static float s_scene[SH][SW];
+static float bilinear(float u, float v) {
+    const float x = u * SW - 0.5f, y = v * SH - 0.5f, fx = x - floorf(x), fy = y - floorf(y);
+    auto at = [](int i, int j) { return s_scene[std::min(std::max(j, 0), SH - 1)][std::min(std::max(i, 0), SW - 1)]; };
+    const int i = int(floorf(x)), j = int(floorf(y));
+    return (at(i, j) * (1 - fx) + at(i + 1, j) * fx) * (1 - fy) + (at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx) * fy;
+}
+static float plainFxaa(float u, float v) {
+    const float px = 1.0f / SW, py = 1.0f / SH;
+    const float nw = bilinear(u - px, v - py), ne = bilinear(u + px, v - py), sw = bilinear(u - px, v + py), se = bilinear(u + px, v + py), m = bilinear(u, v);
+    const float lo = std::min(m, std::min(std::min(nw, ne), std::min(sw, se))), hi = std::max(m, std::max(std::max(nw, ne), std::max(sw, se)));
+    float dx = -((nw + ne) - (sw + se)), dy = (nw + sw) - (ne + se);
+    const float by = 1.0f / (std::min(fabsf(dx), fabsf(dy)) + std::max((nw + ne + sw + se) / 32.0f, 1.0f / 128.0f));
+    dx = std::min(8.0f, std::max(-8.0f, dx * by)) * px;
+    dy = std::min(8.0f, std::max(-8.0f, dy * by)) * py;
+    const float a = 0.5f * (bilinear(u - dx / 6, v - dy / 6) + bilinear(u + dx / 6, v + dy / 6));
+    const float b = a * 0.5f + 0.25f * (bilinear(u - dx / 2, v - dy / 2) + bilinear(u + dx / 2, v + dy / 2));
+    return b < lo || b > hi ? a : b;
+}
+static void showTest() {
+    s_sample = bilinear;
+    int bad = 0;
+    float before = 0, after = 0;
+    for (int scene = 0; scene < 3; scene++) {
+        for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++)
+            s_scene[y][x] = scene == 0 ? 0.4f : scene == 1 ? (y * 3 > x ? 0.9f : 0.1f) : float((x * 37 + y * 91) % 256) / 255.0f;
+        for (int mode = 0; mode < 8; mode++) {
+            FpCode code; buildShowFp(mode, code);
+            if (code.regs > 12) bad++;
+            for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) {
+                FpIn e = {};
+                for (auto& in : e.in) { in[0] = (x + 0.5f) / SW; in[1] = (y + 0.5f) / SH; }
+                const float size[4] = {SW, SH, 1.0f / SW, 1.0f / SH};
+                memcpy(e.num[FC_SIZE], size, 16);
+                e.num[FC_ALPHA][0] = 0.8f; e.num[FC_ALPHA][1] = 1.5f; e.num[FC_ALPHA][2] = 1.0f; e.num[FC_FOG][0] = 0.5f - 0.5f / 1.5f;
+                float o[4]; runFp(code, e, o);
+                const float u = (x + 0.5f) / SW, v = (y + 0.5f) / SH;
+                float want = mode & SHOW_FXAA ? plainFxaa(u, v) : s_scene[y][x];
+                if (scene == 1 && mode == SHOW_FXAA && x && x < SW - 1) { before += fabsf(s_scene[y][x] - s_scene[y][x - 1]) > 0.5f; after += fabsf(o[0] - s_scene[y][x - 1]) > 0.5f; }
+                if (mode & SHOW_GAMMA) want = powf(std::max(want, 1.0f / 4096), 0.8f);
+                if (!(scene == 2 && (mode & SHOW_FXAA)) && fabsf(o[0] - want) > 0.004f) bad++;  // noise falls on both sides of the last test
+                if (o[3] != 1.0f) bad++;
+            }
+        }
+    }
+    // enlarged 3 times: a pixel's middle third and more is its own colour alone
+    FpCode code; buildShowFp(SHOW_SHARP, code);
+    for (int i = 3; i < 180; i++) {
+        FpIn e = {};
+        for (auto& in : e.in) { in[0] = (i + 0.5f) / (SW * 3); in[1] = 0.5f / SH; }
+        const float size[4] = {SW, SH, 1.0f / SW, 1.0f / SH};
+        memcpy(e.num[FC_SIZE], size, 16);
+        e.num[FC_ALPHA][1] = e.num[FC_ALPHA][2] = 3.0f;
+        e.num[FC_FOG][0] = e.num[FC_FOG][1] = 0.5f - 0.5f / 3.0f;
+        float o[4]; runFp(code, e, o);
+        if (fabsf(o[0] - s_scene[0][i / 3]) > 0.004f) bad++;
+    }
+    s_sample = nullptr;
+    printf("showing: %d wrong, hard steps on a slanted edge %g before and %g after\n", bad, before, after); if (bad || after >= before) exit(1);
+}
+int main() { packTest(); gammaTest(); showTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }

@@ -10,7 +10,7 @@ bool rsx_open();
 void rsx_room();                             // room for 8192 words
 void rsx_submit();                           // lets the RSX start on what is there
 void rsx_finish();                           // waits until it has done everything
-void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h);
+void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h, uint32_t samples = 0);
 uint32_t rsx_back_buffer();
 void rsx_show();                             // the back buffer, at the next retrace; a new frame begins
 

@@ -150,7 +150,7 @@ bool rsx_open() {
     return true;
 }
 
-void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h) {
+void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h, uint32_t samples) {
     gcmSurface s;
     memset(&s, 0, sizeof s);
     s.colorFormat = GCM_SURFACE_A8R8G8B8;
@@ -163,11 +163,12 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
     s.depthOffset = depth;
     s.depthPitch = depthPitch;
     s.type = GCM_SURFACE_TYPE_LINEAR;
-    s.antiAlias = GCM_SURFACE_CENTER_1;
+    s.antiAlias = samples == 4 ? GCM_SURFACE_SQUARE_ROTATED_4 : samples == 2 ? GCM_SURFACE_DIAGONAL_CENTERED_2 : GCM_SURFACE_CENTER_1;
     s.width = w;
     s.height = h;
     Toolkit t;
     rsxSetSurface(s_ctx, &s);
+    rsxSetAntialiasingControl(s_ctx, samples ? 1 : 0, 0, 0, 0xFFFF);
 }
 uint32_t rsx_back_buffer() { return s_colour[s_back]; }
 

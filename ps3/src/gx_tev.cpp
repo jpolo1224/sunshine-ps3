@@ -735,18 +735,84 @@ void buildCopyFp(uint32_t mode, FpCode& o) {
     f.end();
 }
 
-void buildGammaFp(FpCode& o) {
+void buildShowFp(uint32_t mode, FpCode& o) {
     o = FpCode();
     Fp f{o};
-    f.tex(R_TEX, 0, fin(I_TC0));
-    f.op2(MAX, R_TEX, XYZ, reg(R_TEX), k(1.0f / 4096.0f));  // 0 has no logarithm
-    for (int i = 0; i < 3; i++) {
-        f.op1(LG2, R_A, X, one(reg(R_TEX), i));
-        f.op2(MUL, R_A, X, reg(R_A), one(num(FC_ALPHA), 0));
-        f.op1(EX2, R_B, 1 << i, one(reg(R_A), 0));
+    enum { UV = 1, T, L, STEP_ /* 1 / size, the middle's brightness */, RANGE, A, B, E = 10 };
+    const Src uv = mode ? reg(UV) : fin(I_TC0), grey = k4(0.299f, 0.587f, 0.114f, 0.0f), size = num(FC_SIZE);
+    if (mode) f.op1(MOV, UV, XYZW, fin(I_TC0));
+    if (mode & SHOW_SHARP) {  // to the middle of the pixel, but for the last step to the next one
+        f.op2(MUL, A, XY, reg(UV), size);
+        f.op1(FLR, B, XY, reg(A));
+        f.op2(ADD, A, XY, reg(A), neg(reg(B)));
+        f.op2(ADD, A, XY, reg(A), k(-0.5f));
+        f.op2(MIN, T, XY, reg(A), num(FC_FOG));
+        f.op2(MAX, T, XY, reg(T), neg(num(FC_FOG)));
+        f.op2(ADD, A, XY, reg(A), neg(reg(T)));
+        f.op2(MUL, A, XY, reg(A), swz(num(FC_ALPHA), 1, 2, 2, 2));
+        f.op2(ADD, A, XY, reg(A), reg(B));
+        f.op2(ADD, A, XY, reg(A), k(0.5f));
+        f.op2(MUL, UV, XY, reg(A), swz(size, 2, 3, 3, 3));
     }
-    f.op1(MOV, R_B, W, k(1.0f));
-    f.op1(MOV, R_OUT, XYZW, reg(R_B));
+    f.tex(T, 0, uv);
+    if (mode & SHOW_FXAA) {  // the short form of Timothy Lottes' FXAA: along the edge, unless that leaves the brightness around it
+        f.op1(MOV, STEP_, XY, swz(size, 2, 3, 3, 3));
+        f.op2(DP3, STEP_, Z, reg(T), grey);
+        static const float corner[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+        for (int i = 0; i < 4; i++) {
+            f.mad(A, XY, reg(STEP_), k4(corner[i][0], corner[i][1], 0, 0), reg(UV));
+            f.tex(A, 0, reg(A));
+            f.op2(DP3, L, 1 << i, reg(A), grey);
+        }
+        f.op2(MIN, A, XY, reg(L), swz(reg(L), 2, 3, 3, 3));
+        f.op2(MIN, A, X, one(reg(A), 0), one(reg(A), 1));
+        f.op2(MIN, RANGE, X, one(reg(A), 0), one(reg(STEP_), 2));
+        f.op2(MAX, A, XY, reg(L), swz(reg(L), 2, 3, 3, 3));
+        f.op2(MAX, A, X, one(reg(A), 0), one(reg(A), 1));
+        f.op2(MAX, RANGE, Y, one(reg(A), 0), one(reg(STEP_), 2));
+        f.op2(DP4, A, X, reg(L), k4(-1, -1, 1, 1));
+        f.op2(DP4, A, Y, reg(L), k4(1, -1, 1, -1));
+        f.op2(DP4, A, Z, reg(L), k(1.0f / 32.0f));
+        f.op2(MAX, A, Z, one(reg(A), 2), k(1.0f / 128.0f));
+        f.op2(MIN, A, W, mag(one(reg(A), 0)), mag(one(reg(A), 1)));
+        f.op2(ADD, A, W, one(reg(A), 3), one(reg(A), 2));
+        f.op1(RCP, A, W, one(reg(A), 3));
+        f.op2(MUL, A, XY, reg(A), one(reg(A), 3));
+        f.op2(MIN, A, XY, reg(A), k(8.0f));
+        f.op2(MAX, A, XY, reg(A), k(-8.0f));
+        f.op2(MUL, A, XY, reg(A), reg(STEP_));
+        f.mad(B, XY, reg(A), k(-1.0f / 6.0f), reg(UV));
+        f.tex(T, 0, reg(B));
+        f.mad(B, XY, reg(A), k(1.0f / 6.0f), reg(UV));
+        f.tex(B, 0, reg(B));
+        f.op2(ADD, T, XYZ, reg(T), reg(B));
+        f.op2(MUL, T, XYZ, reg(T), k(0.5f));
+        f.mad(B, XY, reg(A), k(-0.5f), reg(UV));
+        f.tex(E, 0, reg(B));
+        f.mad(B, XY, reg(A), k(0.5f), reg(UV));
+        f.tex(B, 0, reg(B));
+        f.op2(ADD, E, XYZ, reg(E), reg(B));
+        f.op2(ADD, E, XYZ, reg(E), neg(reg(T)));
+        f.op2(ADD, E, XYZ, reg(E), neg(reg(T)));  // half of this is how far the wider mix is from the narrow one
+        f.op2(MUL, E, XYZ, reg(E), k(0.25f));
+        f.op2(ADD, B, XYZ, reg(T), reg(E));
+        f.op2(DP3, B, X, reg(B), grey);
+        f.op2(SGE, B, Y, one(reg(B), 0), one(reg(RANGE), 0));
+        f.op2(SLE, B, Z, one(reg(B), 0), one(reg(RANGE), 1));
+        f.op2(MUL, B, Y, one(reg(B), 1), one(reg(B), 2));
+        f.mad(T, XYZ, reg(E), one(reg(B), 1), reg(T));
+    }
+    if (mode & SHOW_GAMMA) {
+        f.op2(MAX, T, XYZ, reg(T), k(1.0f / 4096.0f));  // 0 has no logarithm
+        for (int i = 0; i < 3; i++) {
+            f.op1(LG2, A, X, one(reg(T), i));
+            f.op2(MUL, A, X, reg(A), one(num(FC_ALPHA), 0));
+            f.op1(EX2, B, 1 << i, one(reg(A), 0));
+        }
+        f.op1(MOV, T, XYZ, reg(B));
+    }
+    f.op1(MOV, T, W, k(1.0f));
+    f.op1(MOV, R_OUT, XYZW, reg(T));
     f.end();
 }
 
