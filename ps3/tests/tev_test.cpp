@@ -180,6 +180,11 @@ static void vpTests() {
         VpKey k; memset(&k, 0, sizeof k);
         k.fmt = rnd(4096) | rnd(2) << 12; if (!(k.fmt & 1)) k.fmt &= ~2u;
         for (int i = 0; i < 4; i++) { e.c[VC_IDX][i] = idx[i]; e.c[VC_IDX+1][i] = idx[4 + i]; e.a[VA_MTXA][i] = idx[i]; e.a[VA_MTXB][i] = idx[4 + i]; } e.c[VC_IDX+2][0] = idx[8];
+        for (int r = 0; r < 3; r++) {
+            memcpy(e.c[VC_DRAWPOS + r], e.c[VC_MTX + int(idx[0]) + r], 16);
+            memcpy(e.c[VC_DRAWNRM + r], e.c[VC_NRM + int(idx[0]) + r], 16);
+            for (int i = 0; i < 8; i++) memcpy(e.c[VC_DRAWTEX + i * 3 + r], e.c[VC_MTX + int(idx[1 + i]) + r], 16);
+        }
         k.numTexGens = rnd(9); k.numChans = rnd(3);
         for (int i = 0; i < 4; i++) { k.chan[i] = rnd(0x8000); if (rnd(2)) k.chan[i] &= ~0x7838u; }
         if (rnd(2)) { k.chan[2] = k.chan[0]; k.chan[3] = k.chan[1]; }

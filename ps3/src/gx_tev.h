@@ -8,7 +8,9 @@ namespace gxps3 {
 
 // ---- where the vertex program finds its numbers
 enum { VC_MTX = 0, VC_NRM = 64, VC_POST = 96, VC_LIGHT = 160 /* colour, a, k, position, direction; for each of 8 */,
-       VC_PROJ = 200, VC_AMB = 204, VC_MAT = 206, VC_IDX = 208, VC_SCALE = 211, VC_K = 219, VC_COUNT = 220 };
+       VC_PROJ = 200, VC_AMB = 204, VC_MAT = 206, VC_IDX = 208, VC_SCALE = 211, VC_K = 219,
+       // the matrices of a draw whose vertices do not choose their own: position, normal, one for each coordinate
+       VC_DRAWPOS = 220, VC_DRAWNRM = 223, VC_DRAWTEX = 226, VC_COUNT = 250 };
 enum { VA_POS = 0, VA_NRM = 1, VA_CLR0 = 2, VA_CLR1 = 3, VA_BIN = 4, VA_TAN = 5, VA_MTXA = 6, VA_MTXB = 7, VA_TEX0 = 8 };
 extern const float kVpK[4];
 

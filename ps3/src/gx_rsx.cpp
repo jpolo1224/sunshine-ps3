@@ -666,10 +666,11 @@ static bool applyState() {  // false: nothing of it can be seen
 static void rgba(uint32_t v, float o[4]) { for (int i = 0; i < 4; i++) o[i] = float((v >> (24 - 8 * i)) & 255) / 255.0f; }
 
 static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t scaled) {
-    if (s_xfDirty & 1) constants(VC_MTX, reinterpret_cast<const float(*)[4]>(&g.xfMem[0]), 64);
+    const bool perVertex = s_fmt & VF_MTX;
+    if (perVertex && (s_xfDirty & 1)) constants(VC_MTX, reinterpret_cast<const float(*)[4]>(&g.xfMem[0]), 64);
     bool lit = false, post = g.xfReg[XFR_DUALTEX] & 1;
     for (int i = 0; i < 4; i++) lit |= (g.xfReg[XFR_COLOR0CTRL + i] & 2) != 0;
-    if (lit && (s_xfDirty & 2)) {
+    if (perVertex && lit && (s_xfDirty & 2)) {
         float n[32][4];
         for (int i = 0; i < 32; i++) { memcpy(n[i], &g.xfMem[0x400 + i * 3], 12); n[i][3] = 0; }
         constants(VC_NRM, n, 32);
@@ -685,7 +686,7 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
         constants(VC_LIGHT, l, 40);
     }
     if (post && (s_xfDirty & 4)) constants(VC_POST, reinterpret_cast<const float(*)[4]>(&g.xfMem[0x500]), 64);
-    s_xfDirty &= ~(1 | (lit ? 10 : 0) | (post ? 4 : 0));
+    s_xfDirty &= ~((perVertex ? 1 : 0) | (perVertex && lit ? 2 : 0) | (lit ? 8 : 0) | (post ? 4 : 0));
 
     const float P[6] = {xff(XFR_PROJ), xff(XFR_PROJ + 1), xff(XFR_PROJ + 2), xff(XFR_PROJ + 3), xff(XFR_PROJ + 4), xff(XFR_PROJ + 5)};
     // GX's depth runs from -w to 0, the RSX's from -w to w, drawn in a little: what lies exactly on the near plane, as
@@ -702,9 +703,22 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
     rgba(g.xfReg[XFR_MAT0], ch[2]); rgba(g.xfReg[XFR_MAT0 + 1], ch[3]);
     constants(VC_AMB, ch, 4);
     const uint32_t a = g.xfReg[XFR_MATIDX_A], b = g.xfReg[XFR_MATIDX_B];
-    const float ix[3][4] = {{float(a & 63), float(a >> 6 & 63), float(a >> 12 & 63), float(a >> 18 & 63)},
-                            {float(a >> 24 & 63), float(b & 63), float(b >> 6 & 63), float(b >> 12 & 63)}, {float(b >> 18 & 63), 0, 0, 0}};
-    constants(VC_IDX, ix, 3);
+    if (perVertex) {  // the vertices bring all but the eighth coordinate's
+        const float last[1][4] = {{float(b >> 18 & 63), 0, 0, 0}};
+        constants(VC_IDX + 2, last, 1);
+    } else {
+        auto rows = [](uint32_t index) { return reinterpret_cast<const float(*)[4]>(&g.xfMem[std::min(index & 63, 61u) * 4]); };
+        constants(VC_DRAWPOS, rows(a), 3);
+        if (lit) {
+            float n[3][4];
+            for (uint32_t r = 0; r < 3; r++) { memcpy(n[r], &g.xfMem[0x400 + ((a + r) & 31) * 3], 12); n[r][3] = 0; }
+            constants(VC_DRAWNRM, n, 3);
+        }
+        const uint32_t coords = std::min(g.xfReg[XFR_NUMTEXGENS] & 15, 8u);
+        for (uint32_t i = 0; i < coords; i++) {
+            if ((g.xfReg[XFR_TEXGEN + i] >> 4 & 7) == 0) constants(VC_DRAWTEX + i * 3, rows(i < 4 ? a >> (6 * i + 6) : b >> (6 * i - 24)), 3);
+        }
+    }
     if (scaled) constants(VC_SCALE, scale, 8);
     constants(VC_K, &kVpK, 1);
 }
@@ -900,7 +914,19 @@ void flushBatch() {
         state(NV40TCL_COLOR_MASK, 0);
         state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
     }
-    draw();
+    if (tracedFrame()) {  // how many pixels it reaches, and how many without culling
+        rsx_count();
+        draw();
+        const uint32_t seen = rsx_counted();
+        uint32_t open = seen;
+        if (!seen && s_value[NV40TCL_CULL_FACE_ENABLE >> 2]) {
+            state(NV40TCL_CULL_FACE_ENABLE, 0);
+            rsx_count();
+            draw();
+            open = rsx_counted();
+        }
+        port_log("[draw]    pixels %u, unculled %u\n", seen, open);
+    } else draw();
     s_frameDraws++;
     s_frameVertices += s_count + s_arenaVertices;
     if (!(s_frameDraws & 15)) rsx_submit();

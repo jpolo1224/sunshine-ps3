@@ -48,6 +48,20 @@ static void wait_label(uint32_t v) {
     while ((int32_t)(*label - v) < 0) usleep(50);
 }
 void rsx_finish() { wait_label(put_label()); }
+void rsx_count() {
+    Toolkit t;
+    rsxSetZPixelCountEnable(s_ctx, 1);
+    rsxSetClearReport(s_ctx, GCM_ZPASS_PIXEL_CNT);
+}
+uint32_t rsx_counted() {
+    {
+        Toolkit t;
+        rsxSetReport(s_ctx, GCM_ZPASS_PIXEL_CNT, 0);
+        rsxSetZPixelCountEnable(s_ctx, 0);
+    }
+    rsx_finish();
+    return gcmGetReport(GCM_ZPASS_PIXEL_CNT, 0);
+}
 
 // Commands go through four blocks in turn, switched here before the toolkit notices that one is full
 static void next_segment(bool first) {

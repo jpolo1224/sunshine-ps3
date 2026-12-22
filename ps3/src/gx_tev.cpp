@@ -132,19 +132,21 @@ bool buildVp(const VpKey& k, VpCode& o) {
     bool lit = false, texMtx = false;
     for (uint32_t ch = 0; ch < k.numChans && ch < 2; ch++) lit |= ((k.chan[ch] | k.chan[2 + ch]) & 2) != 0;
     for (uint32_t i = 0; i < k.numTexGens; i++) texMtx |= ((k.texgen[i] >> 4) & 7) == 0;
-    v.arl(0, texMtx ? MALL : MX, perVertex ? in(VA_MTXA) : c(VC_IDX));
-    if (texMtx && k.numTexGens > 3) v.arl(1, MALL, perVertex ? in(VA_MTXB) : c(VC_IDX + 1));
+    if (perVertex) {
+        v.arl(0, texMtx ? MALL : MX, in(VA_MTXA));
+        if (texMtx && k.numTexGens > 3) v.arl(1, MALL, in(VA_MTXB));
+    }
     o.inputs |= 1u << VA_POS;
     if (perVertex) o.inputs |= 1u << VA_MTXA | 1u << VA_MTXB;
 
     v.mov(R_SV, MALL, in(VA_POS));  // the only instructions that read attribute 0 do nothing else with attributes
-    for (int r = 0; r < 3; r++) v.op(V_DP4, R_VPOS, MX >> r, t(R_SV), c(VC_MTX + r, ID, 0));
+    for (int r = 0; r < 3; r++) v.op(V_DP4, R_VPOS, MX >> r, t(R_SV), perVertex ? c(VC_MTX + r, ID, 0) : c(VC_DRAWPOS + r));
     v.mov(R_VPOS, MW, c(VC_K, all(1)));
     for (int r = 0; r < 4; r++) v.out(V_DP4, O_POS, MX >> r, t(R_VPOS), c(VC_PROJ + r));
     if (lit) {
         if (k.fmt & F_NRM) { v.mov(R_X, MXYZ, in(VA_NRM)); o.inputs |= 1u << VA_NRM; }
         else v.mov(R_X, MXYZ, c(VC_K, sw(0, 0, 1, 1)));
-        for (int r = 0; r < 3; r++) v.op(V_DP3, R_N, MX >> r, t(R_X), c(VC_NRM + r, ID, 0));
+        for (int r = 0; r < 3; r++) v.op(V_DP3, R_N, MX >> r, t(R_X), perVertex ? c(VC_NRM + r, ID, 0) : c(VC_DRAWNRM + r));
         v.normalise(R_N, R_X);
     }
 
@@ -201,10 +203,11 @@ bool buildVp(const VpKey& k, VpCode& o) {
             }
             if (s.type == C) { v.mov(R_SV, MALL, s); s = t(R_SV); }
             int a = int(i) + 1;  // a0.y .. a1.w
-            if (i == 7) { v.arl(1, MX, c(VC_IDX + 2)); a = 4; }
-            v.op(V_DP4, tc, MX, s, c(VC_MTX, ID, a));
-            v.op(V_DP4, tc, MY, s, c(VC_MTX + 1, ID, a));
-            if (proj) v.op(V_DP4, tc, MZ, s, c(VC_MTX + 2, ID, a));
+            if (i == 7 && perVertex) { v.arl(1, MX, c(VC_IDX + 2)); a = 4; }
+            auto row = [&](int r) { return perVertex ? c(VC_MTX + r, ID, a) : c(VC_DRAWTEX + int(i) * 3 + r); };
+            v.op(V_DP4, tc, MX, s, row(0));
+            v.op(V_DP4, tc, MY, s, row(1));
+            if (proj) v.op(V_DP4, tc, MZ, s, row(2));
             else v.mov(tc, MZ, c(VC_K, all(1)));
             if (k.post[i] != kNoPost) {
                 const int p = VC_POST + int(k.post[i] & 63);
