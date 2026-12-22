@@ -688,11 +688,12 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
     s_xfDirty &= ~(1 | (lit ? 10 : 0) | (post ? 4 : 0));
 
     const float P[6] = {xff(XFR_PROJ), xff(XFR_PROJ + 1), xff(XFR_PROJ + 2), xff(XFR_PROJ + 3), xff(XFR_PROJ + 4), xff(XFR_PROJ + 5)};
-    // GX's depth runs from -w to 0, the RSX's from -w to w; what lies exactly on the far plane stays
-    const float far = 0.9999997f;
-    float p[4][4] = {{P[0], 0, P[1], 0}, {0, P[2], P[3], 0}, {0, 0, 2 * P[4] - far, 2 * P[5]}, {0, 0, -1, 0}};
+    // GX's depth runs from -w to 0, the RSX's from -w to w, drawn in a little: what lies exactly on the near plane, as
+    // all 2D does, or on the far one stays whatever the rounding
+    const float in = 0.999999f;
+    float p[4][4] = {{P[0], 0, P[1], 0}, {0, P[2], P[3], 0}, {0, 0, (2 * P[4] - 1) * in, 2 * P[5] * in}, {0, 0, -1, 0}};
     if (g.xfReg[XFR_PROJ + 6] & 1) {
-        const float o[4][4] = {{P[0], 0, 0, P[1]}, {0, P[2], 0, P[3]}, {0, 0, 2 * P[4], 2 * P[5] + far}, {0, 0, 0, 1}};
+        const float o[4][4] = {{P[0], 0, 0, P[1]}, {0, P[2], 0, P[3]}, {0, 0, 2 * P[4] * in, (2 * P[5] + 1) * in}, {0, 0, 0, 1}};
         memcpy(p, o, sizeof p);
     }
     constants(VC_PROJ, p, 4);
@@ -794,6 +795,46 @@ static bool depthWithoutAlpha() {
     return (g.bp[BP_PE_CONTROL] & (1 << 6)) && (g.bp[BP_ZMODE] & 0x11) == 0x11 && f != 0x3F && f != 0x7F;
 }
 
+// What one draw is and where it lands, for the frames that are written down
+static bool tracedFrame() {
+    const uint32_t f = g_displayFrames;
+    return f == 4 || f == 400 || (f >= 3300 && f < 12000 && f % 600 == 0);
+}
+static void traceDraw(uint32_t used) {
+    const VtxFmtLayout& l = vtxFmtLayout(s_fmt);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, minW = 1e30f;
+    auto vertex = [&](const uint8_t* v) {
+        float pos[3], m[12], view[3];
+        memcpy(pos, v, 12);
+        memcpy(m, &g.xfMem[((s_fmt & VF_MTX) ? (v[l.mtx] & 63) : (g.xfReg[XFR_MATIDX_A] & 63)) * 4], 48);
+        for (int r = 0; r < 3; r++) view[r] = m[4 * r] * pos[0] + m[4 * r + 1] * pos[1] + m[4 * r + 2] * pos[2] + m[4 * r + 3];
+        const bool ortho = g.xfReg[XFR_PROJ + 6] & 1;
+        const float w = ortho ? 1.0f : -view[2], o = ortho ? 1.0f : view[2];
+        const float c[3] = {xff(XFR_PROJ) * view[0] + xff(XFR_PROJ + 1) * o, xff(XFR_PROJ + 2) * view[1] + xff(XFR_PROJ + 3) * o,
+                            xff(XFR_PROJ + 4) * view[2] + xff(XFR_PROJ + 5)};
+        minW = std::min(minW, w);
+        for (int i = 0; i < 3 && w > 0; i++) { lo[i] = std::min(lo[i], c[i] / w); hi[i] = std::max(hi[i], c[i] / w); }
+    };
+    for (uint32_t i = 0; i < s_count; i += 1 + s_count / 64) vertex(s_data.data + size_t(i) * s_stride);
+    int arenas = 0;
+    for (const Segment& s : s_segments) {
+        if (!s.arena) continue;
+        arenas++;
+        const uint8_t* at = s_arena + (s.vertices - s_arenaOffset);
+        for (uint32_t i = 0; i < 8; i++) vertex(at + size_t(i) * s_stride);
+    }
+    port_log("[draw] %u c%d fmt %x v%u+%u seg%d/%u x %.2f..%.2f y %.2f..%.2f z %.4f..%.4f w %.1f %s cull%u z%02x cm%05x a%06x pe%x sc %06x-%06x tex%02x st%u clip%u\n",
+             s_frameDraws, int(s_class), s_fmt, s_count, s_arenaVertices, arenas, unsigned(s_segments.size()), lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], minW,
+             g.xfReg[XFR_PROJ + 6] & 1 ? "2D" : "3D", g.bp[BP_GENMODE] >> 14 & 3, g.bp[BP_ZMODE] & 0xFF, g.bp[BP_CMODE0] & 0xFFFFF,
+             g.bp[BP_ALPHACOMPARE] & 0xFFFFFF, g.bp[BP_PE_CONTROL] & 0x7F, g.bp[BP_SCISSOR_TL] & 0xFFFFFF, g.bp[BP_SCISSOR_BR] & 0xFFFFFF, used,
+             (g.bp[BP_GENMODE] >> 10 & 15) + 1, g.xfReg[0x05]);
+    port_log("[draw]    vp %.0f %.0f %.0f %.0f %.0f %.0f mat %08x %08x amb %08x tev0 %06x %06x fog %u first %02x%02x%02x%02x\n", xff(XFR_VIEWPORT), xff(XFR_VIEWPORT + 1),
+             xff(XFR_VIEWPORT + 2), xff(XFR_VIEWPORT + 3), xff(XFR_VIEWPORT + 4), xff(XFR_VIEWPORT + 5), g.xfReg[XFR_MAT0], g.xfReg[XFR_MAT0 + 1], g.xfReg[XFR_AMB0],
+             g.bp[BP_TEV_COLOR_ENV] & 0xFFFFFF, g.bp[BP_TEV_COLOR_ENV + 1] & 0xFFFFFF, g.bp[BP_FOG3] >> 21 & 7,
+             s_count && (s_fmt & VF_CLR0) ? s_data.data[l.clr[0]] : 0, s_count && (s_fmt & VF_CLR0) ? s_data.data[l.clr[0] + 1] : 0,
+             s_count && (s_fmt & VF_CLR0) ? s_data.data[l.clr[0] + 2] : 0, s_count && (s_fmt & VF_CLR0) ? s_data.data[l.clr[0] + 3] : 0);
+}
+
 void flushBatch() {
     if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
     if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
@@ -828,6 +869,7 @@ void flushBatch() {
 
     VpEntry& vp = vertexProgram(s_fmt, scaled, &proj);
     FpEntry& fp = fragmentProgram(proj);
+    if (tracedFrame()) traceDraw(used);
     if (!vp.ok || !fp.ok) { resetBatch(); return; }
     rsx_room();
     useVp(vp);
@@ -982,6 +1024,8 @@ void executeCopy(uint32_t ctrl) {
     const int w = std::min(int(size & 0x3FF) + 1, EFB_W - x), h = std::min(int((size >> 10) & 0x3FF) + 1, EFB_H - y);
     const bool disp = ctrl >> 14 & 1;
     s_frameCopies++;
+    if (tracedFrame()) port_log("[draw] copy %06x from %d,%d %dx%d clear %04x%04x z %06x zmode %02x cm %05x pe %x\n", ctrl, x, y, w, h, g.bp[BP_CLEAR_AR] & 0xFFFF,
+                                g.bp[BP_CLEAR_GB] & 0xFFFF, g.bp[BP_CLEAR_Z] & 0xFFFFFF, g.bp[BP_ZMODE] & 0xFF, g.bp[BP_CMODE0] & 0xFFFFF, g.bp[BP_PE_CONTROL] & 0x7F);
     if (disp) show(x, y, w, h);
     else copyToTexture(ctrl, x, y, w, h);
     if (ctrl >> 11 & 1) {  // cleared behind the copy, as far as the write enables let it
