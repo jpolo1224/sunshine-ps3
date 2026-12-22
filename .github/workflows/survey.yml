@@ -1,0 +1,36 @@
+name: survey
+# Compiles the game for PS3 file by file, to see what still needs porting. No disc image involved.
+on:
+  push:
+    paths: ['tools/**', 'ps3/**', '.github/workflows/survey.yml']
+  workflow_dispatch:
+concurrency:
+  group: survey
+  cancel-in-progress: true
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    env:
+      PORT_REF: 8068404d869fe82cc0162e2bc1a996383e0d1195
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: (apt-get update -qq && apt-get install -y -qq python3 git gcc g++ make patch) 2>&1 | tail -2
+      - name: Sources
+        run: |
+          git init -q ext/sms-pc-port && cd ext/sms-pc-port
+          git fetch -q --depth 1 https://github.com/chasem-dev/sms-pc-port $PORT_REF && git checkout -q FETCH_HEAD
+          git config --global --add safe.directory '*'
+          git submodule update -q --init --depth 1 decomp
+      - name: Survey
+        shell: bash
+        run: bash tools/survey.sh "$PWD" 2>&1 | tee survey.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey
+          path: |
+            survey.log
+            build/result
+            build/o/*.err

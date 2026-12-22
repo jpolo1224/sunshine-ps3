@@ -1,0 +1,9 @@
+ext/
+out/
+*.iso
+*.gcm
+*.ciso
+*.rvz
+*.pkg
+*.elf
+.DS_Store
