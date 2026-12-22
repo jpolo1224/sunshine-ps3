@@ -171,6 +171,16 @@ void ps3_settings_load(void) {
     }
 }
 '''))
+# The opening circle softens a patch in the middle of the screen by copying it and drawing it back. It is copied without
+# being cleared, so a frame whose drawing is left out (an emulator still compiling the program) keeps its picture, and
+# the coordinates are set here instead of being what was drawn before left.
+edit(out + '/patched/src/GC2D/hx_wiper.c',
+     ('\tHx_GetFrBuffer(fbuf, x, y, 0x30, 0x30);\n', '''\tGXSetTexCopySrc(x, y, 0x30, 0x30);
+\tGXSetTexCopyDst(0x30, 0x30, GX_TF_RGB565, GX_FALSE);
+\tGXCopyTex(fbuf, GX_FALSE);
+\tGXPixModeSync();
+\tGXSetTexCoordGen2(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
+'''))
 # Save states need a keyboard: the pause menu does not speak of them
 edit(out + '/patched/src/GC2D/PauseMenu2.cpp', ('if (!hint.count || !alpha)', 'if (true) /* PS3 */'))
 # The patched game sources: save data is written in the console's own order already

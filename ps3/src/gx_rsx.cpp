@@ -1262,8 +1262,13 @@ static void show(int x, int y, int w, int h) {
     rsx_room();
     setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
-    blit(s_post.gamma != 1.0f ? gammaFp : copyFp(6 | 64), false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0),
-         (gScreenW - pw) / 2, 0, pw, gScreenH, gScreenW, gScreenH, num);
+    const auto present = [&](FpEntry& fp) {
+        blit(fp, false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0), (gScreenW - pw) / 2, 0, pw, gScreenH,
+             gScreenW, gScreenH, num);
+    };
+    // the first frames use both programs, so that an emulator has compiled the other one by the time brightness is changed
+    if (g_displayFrames < 3) present(s_post.gamma != 1.0f ? copyFp(6 | 64) : gammaFp);
+    present(s_post.gamma != 1.0f ? gammaFp : copyFp(6 | 64));
     s_counting = false;
     rsx_show();
     putArrived();
