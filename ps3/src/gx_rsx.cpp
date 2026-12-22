@@ -1,0 +1,1053 @@
+// GameCube drawing on the RSX: batches, state, textures and copies of the screen. The rules (what each register
+// means, when a cached texture is stale, how batches are put together) follow sms-pc-port's OpenGL renderer
+// (MIT, platform/gx/src/gx_render.cpp and gx_texture.cpp); the programs come from gx_tev.cpp.
+#include <math.h>
+#include <string.h>
+#include <algorithm>
+#include <unordered_map>
+#include <vector>
+#include <rsx/nv40.h>
+#include "gx_internal.h"
+#include "gx_tev.h"
+#include "ps3_rsx.h"
+#include "sms_gx/gx_pc.h"
+extern "C" void port_log(const char* fmt, ...);
+unsigned ps3_free_kb(void);
+using namespace gxps3;
+
+namespace gx {
+uint32_t g_displayFrames;
+bool g_gxStats;
+double g_flushSeconds;
+
+enum { EFB_W = 640, EFB_H = 528, EFB_PITCH = EFB_W * 4, ARENA_BYTES = 24 << 20, VP_SLOTS = 512 };
+static bool s_ready;
+static uint32_t s_efb, s_zeta, s_noZeta, s_noZetaPitch;
+static uint32_t s_frameDraws, s_frameVertices, s_frameCopies, s_uploads, s_dropped;
+
+bool rendererReady() { return s_ready; }
+float efbScale() { return 1.0f; }
+
+// ------------------------------------------------------------------ registers, sent when they change
+static uint32_t s_value[2048];
+static uint8_t s_known[2048];
+static inline void state(uint32_t reg, uint32_t v) {
+    if (s_known[reg >> 2] && s_value[reg >> 2] == v) return;
+    s_known[reg >> 2] = 1;
+    s_value[reg >> 2] = v;
+    rsx_reg(reg, v);
+}
+static inline uint32_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static inline float xff(uint32_t r) { float f; memcpy(&f, &g.xfReg[r], 4); return f; }
+static inline int sext11(uint32_t v) { return int32_t(v << 21) >> 21; }
+
+static float s_const[VC_COUNT][4];
+static bool s_constKnown[VC_COUNT];
+static void constants(uint32_t first, const float (*v)[4], uint32_t n) {
+    for (uint32_t i = 0; i < n;) {
+        if (s_constKnown[first + i] && !memcmp(s_const[first + i], v[i], 16)) { i++; continue; }
+        uint32_t m = 0;
+        while (m < 8 && i + m < n && !(s_constKnown[first + i + m] && !memcmp(s_const[first + i + m], v[i + m], 16))) {
+            memcpy(s_const[first + i + m], v[i + m], 16);
+            s_constKnown[first + i + m] = true;
+            m++;
+        }
+        rsx_cmd(NV40TCL_VP_UPLOAD_CONST_ID, 1 + m * 4);
+        rsx_word(first + i);
+        memcpy(gRsxAt, v[i], m * 16);
+        gRsxAt += m * 4;
+        i += m;
+    }
+}
+
+// ------------------------------------------------------------------ programs
+template <class K> struct KeyHash { size_t operator()(const K& k) const { return size_t(hashBytes(&k, sizeof k)); } };
+template <class K> struct KeyEq { bool operator()(const K& a, const K& b) const { return !memcmp(&a, &b, sizeof a); } };
+
+struct VpEntry { VpCode code; uint32_t generation = 0, start = 0; bool ok = false; };
+struct FpEntry {
+    FpCode code;
+    bool ok = false;
+    uint32_t generation = 0, offset = 0;  // of the copy made last, and the numbers in it
+    float num[FC_COUNT][4];
+};
+static std::unordered_map<VpKey, VpEntry, KeyHash<VpKey>, KeyEq<VpKey>> s_vps;
+static std::unordered_map<FpKey, FpEntry, KeyHash<FpKey>, KeyEq<FpKey>> s_fps;
+static VpEntry s_blitVp;
+static FpEntry s_flatFp;
+static std::unordered_map<uint32_t, FpEntry> s_copyFps;
+static uint32_t s_vpUsed, s_vpGeneration = 1;
+
+static void useVp(VpEntry& e) {
+    const uint32_t n = uint32_t(e.code.words.size() / 4);
+    if (e.generation != s_vpGeneration) {
+        if (s_vpUsed + n > VP_SLOTS) { s_vpUsed = 0; s_vpGeneration++; }
+        rsx_reg(NV40TCL_VP_UPLOAD_FROM_ID, s_vpUsed);
+        for (uint32_t i = 0; i < n; i += 8) {
+            const uint32_t m = std::min(8u, n - i) * 4;
+            rsx_cmd(NV40TCL_VP_UPLOAD_INST(0), m);
+            memcpy(gRsxAt, &e.code.words[i * 4], m * 4);
+            gRsxAt += m;
+        }
+        e.start = s_vpUsed;
+        e.generation = s_vpGeneration;
+        s_vpUsed += n;
+    }
+    state(NV40TCL_VP_START_FROM_ID, e.start);
+    state(NV40TCL_VP_ATTRIB_EN, e.code.inputs);
+    state(NV40TCL_VP_RESULT_EN, e.code.outputs);
+}
+
+// Its code goes into the ring with this draw's numbers in it, unless the last copy has the same ones
+static void useFp(FpEntry& e, const float (*num)[4]) {
+    bool same = e.generation == gRingGeneration;
+    if (e.code.used) for (int i = 0; same && i < FC_COUNT; i++)
+        if (e.code.used >> i & 1) same = !memcmp(e.num[i], num[i], 16);
+    if (!same) {
+        static std::vector<uint32_t> w;
+        w = e.code.words;
+        for (const FpPatch& p : e.code.patches)
+            for (int c = 0; c < 4; c++) w[p.word + c] = halves(bits(num[p.id][c]));
+        void* to = rsx_ring(uint32_t(w.size() * 4), &e.offset);
+        memcpy(to, w.data(), w.size() * 4);
+        for (int i = 0; i < FC_COUNT; i++) if (e.code.used >> i & 1) memcpy(e.num[i], num[i], 16);
+        e.generation = gRingGeneration;
+    }
+    // always sent: the RSX reads a program again only when it is told where it is
+    rsx_reg(NV40TCL_FP_ADDRESS, e.offset | NV40TCL_FP_ADDRESS_DMA0);
+    state(NV40TCL_FP_CONTROL, e.code.regs << 24 | 1 << 10 | 0x40 | (e.code.kill ? NV40TCL_FP_CONTROL_KIL : 0));
+}
+
+static bool identityRows(const uint32_t* m) {
+    for (int i = 0; i < 12; i++) if (m[i] != (i % 5 == 0 ? 0x3F800000u : 0u)) return false;
+    return true;
+}
+
+static VpEntry& vertexProgram(uint32_t fmt, uint32_t scaled, uint32_t* proj) {
+    VpKey k;
+    memset(&k, 0, sizeof k);
+    k.fmt = fmt;
+    k.numTexGens = std::min(g.xfReg[XFR_NUMTEXGENS] & 15, 8u);
+    k.numChans = std::min(g.xfReg[XFR_NUMCHANS] & 3, 2u);
+    k.scaled = scaled & ((1u << k.numTexGens) - 1);
+    *proj = 0;
+    for (uint32_t i = 0; i < k.numTexGens; i++) {
+        const uint32_t tg = k.texgen[i] = g.xfReg[XFR_TEXGEN + i], type = (tg >> 4) & 7;
+        k.post[i] = kNoPost;
+        if (type == 0) {
+            if (g.xfReg[XFR_DUALTEX] & 1) {
+                const uint32_t p = g.xfReg[XFR_POSTTEX + i] & 0x13F;
+                if ((p & 0x100) || !identityRows(&g.xfMem[0x500 + std::min(p & 63, 61u) * 4])) k.post[i] = p;
+            }
+            if ((tg & 2) || k.post[i] != kNoPost) *proj |= 1u << i;
+        } else if (type == 1 && ((tg >> 12) & 7) < i && (*proj >> ((tg >> 12) & 7) & 1)) *proj |= 1u << i;
+    }
+    for (uint32_t i = 0; i < k.numChans; i++) {
+        k.chan[i] = g.xfReg[XFR_COLOR0CTRL + i] & 0x7FFF;
+        k.chan[2 + i] = g.xfReg[XFR_ALPHA0CTRL + i] & 0x7FFF;
+    }
+    VpEntry& e = s_vps[k];
+    if (e.code.words.empty()) {
+        e.ok = buildVp(k, e.code);
+        if (!e.ok) port_log("[gx] a vertex program of %u instructions does not fit\n", unsigned(e.code.words.size() / 4));
+    }
+    return e;
+}
+
+static FpEntry& fragmentProgram(uint32_t proj) {
+    FpKey k;
+    memset(&k, 0, sizeof k);
+    const uint32_t gen = g.bp[BP_GENMODE];
+    k.numStages = ((gen >> 10) & 15) + 1;
+    k.numInd = std::min((gen >> 16) & 7, 4u);
+    for (uint32_t s = 0; s < k.numStages; s++) {
+        k.colorEnv[s] = g.bp[BP_TEV_COLOR_ENV + 2 * s] & 0xFFFFFF;
+        k.alphaEnv[s] = g.bp[BP_TEV_COLOR_ENV + 2 * s + 1] & 0xFFFFFF;
+        k.order[s] = (g.bp[BP_TREF + (s >> 1)] >> ((s & 1) * 12)) & 0x3FF;
+        k.ksel[s] = (g.bp[BP_TEV_KSEL + (s >> 1)] >> (s & 1 ? 14 : 4)) & 0x3FF;
+        if (!(k.order[s] & 64)) k.order[s] &= 0x380;
+        else k.ind[s] = k.numInd ? g.bp[BP_IND_CMD + s] & 0x1FFFFF : 0;
+    }
+    for (int t = 0; t < 4; t++) k.swap[t] = (g.bp[BP_TEV_KSEL + 2 * t] & 15) | (g.bp[BP_TEV_KSEL + 2 * t + 1] & 15) << 4;
+    k.iref = k.numInd ? g.bp[BP_RAS1_IREF] & 0xFFFFFF : 0;
+    k.alphaFunc = (g.bp[BP_ALPHACOMPARE] >> 16) & 0xFF;
+    k.fog = (g.bp[BP_FOG3] >> 21) & 7;
+    if (k.fog) k.fog |= ((g.bp[BP_FOG3] >> 20) & 1) << 3;
+    k.proj = proj;
+    for (int i = 0; i < 4; i++) {
+        const uint32_t ra = g.bp[BP_TEV_REG + 2 * i], bg = g.bp[BP_TEV_REG + 2 * i + 1];
+        if ((ra | bg >> 12 | bg) & 0x700) k.wide |= 1u << i;
+        if (ra >> 12 & 0x700) k.wide |= 16u << i;
+    }
+    FpEntry& e = s_fps[k];
+    if (e.code.words.empty()) {
+        e.ok = buildFp(k, e.code);
+        if (!e.ok) port_log("[gx] a colour program of %u words does not fit\n", unsigned(e.code.words.size() / 4));
+    }
+    return e;
+}
+
+// ------------------------------------------------------------------ textures
+struct TexView { uint32_t offset, format, size0, size1; };  // as the RSX's registers want them
+struct TexKey { const void* ptr; uint32_t fmt, w, h, levels, tlutOff, tlutFmt, pad[2]; };
+struct TexEntry {
+    void* data = nullptr;
+    TexView view;
+    uint64_t dataHash = 0, tlutHash = 0;
+    uint32_t gen = 0, clock = 0, frame = 0, drawn = 0, bytes = 0;
+    bool hashAlways = false;
+};
+struct Copy { void* data; TexView view; int w, h; uint32_t offset, pitch, clock, bytes; };
+static std::unordered_map<TexKey, TexEntry, KeyHash<TexKey>, KeyEq<TexKey>> s_textures;
+static std::unordered_map<const void*, Copy> s_copies;
+static std::vector<std::pair<void*, uint32_t>> s_old;  // freed two frames later, when nothing draws with them
+static uint32_t s_gen = 1;
+static bool s_texChanged = true;
+static TexView s_white;
+
+void textureInvalidateAll() { s_gen++; }
+
+static void freeOld(bool all) {
+    size_t n = 0;
+    for (auto& o : s_old) {
+        if (all || g_displayFrames - o.second > 2) rsx_free(o.first);
+        else s_old[n++] = o;
+    }
+    s_old.resize(n);
+}
+static void retire(void* p) { if (p) s_old.emplace_back(p, g_displayFrames); }
+
+static void* textureRoom(uint32_t bytes, uint32_t* offset) {
+    void* p = rsx_alloc(bytes, offset);
+    if (p) return p;
+    // what was drawn longest ago goes, down to what this frame uses
+    for (uint32_t age : {600u, 60u, 4u}) {
+        for (auto it = s_textures.begin(); it != s_textures.end();) {
+            if (it->second.data && g_displayFrames - it->second.drawn >= age) { retire(it->second.data); it = s_textures.erase(it); s_dropped++; }
+            else ++it;
+        }
+        rsx_finish();
+        freeOld(true);
+        if ((p = rsx_alloc(bytes, offset))) return p;
+    }
+    return nullptr;
+}
+
+enum { F_SWIZZLED = 0x85, F_LINEAR = 0xA5, F_DXT1 = 0x86 };
+static TexView makeView(uint32_t offset, uint32_t format, uint32_t levels, uint32_t w, uint32_t h, uint32_t pitch) {
+    return TexView{offset, levels << 16 | format << 8 | 2 << 4 | 1 << 3 | 1, w << 16 | h, 1 << 20 | pitch};
+}
+
+// CMPR as the RSX's own block format; false when a block has see-through texels, which keep their colour on the GameCube
+static bool toDxt1(const uint8_t* src, uint32_t w, uint32_t h, uint32_t levels, std::vector<uint8_t>& out) {
+    out.clear();
+    for (uint32_t l = 0; l < levels; l++) {
+        const uint32_t bw = std::max(1u, (w + 3) / 4), bh = std::max(1u, (h + 3) / 4), tiles = (w + 7) / 8;
+        const size_t at = out.size();
+        out.resize(at + size_t(bw) * bh * 8);
+        for (uint32_t y = 0; y < bh; y++)
+            for (uint32_t x = 0; x < bw; x++) {
+                const uint8_t* b = src + ((y / 2) * tiles + x / 2) * 32 + ((y & 1) * 2 + (x & 1)) * 8;
+                uint8_t* o = &out[at + (size_t(y) * bw + x) * 8];
+                const bool three = (b[0] << 8 | b[1]) <= (b[2] << 8 | b[3]);
+                o[0] = b[1]; o[1] = b[0]; o[2] = b[3]; o[3] = b[2];
+                for (int r = 0; r < 4; r++) {
+                    const uint8_t v = b[4 + r];
+                    if (three && (v & (v >> 1) & 0x55)) return false;
+                    o[4 + r] = uint8_t(v << 6 | (v & 0x0C) << 2 | (v & 0x30) >> 2 | v >> 6);
+                }
+            }
+        src += texLevelBytes(14, w, h);
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    return true;
+}
+
+static inline uint32_t spread(uint32_t v) {
+    v = (v | v << 8) & 0x00FF00FF;
+    v = (v | v << 4) & 0x0F0F0F0F;
+    v = (v | v << 2) & 0x33333333;
+    return (v | v << 1) & 0x55555555;
+}
+
+static bool upload(TexEntry& e, const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
+    static std::vector<uint8_t> buf;
+    const bool pow2 = !(w & (w - 1)) && !(h & (h - 1));
+    s_uploads++;
+    s_texChanged = true;
+    retire(e.data);
+    e.data = nullptr;
+    uint32_t offset;
+    if (fmt == 14 && pow2 && toDxt1(src, w, h, levels, buf)) {
+        if (!(e.data = textureRoom(uint32_t(buf.size()), &offset))) return false;
+        memcpy(e.data, buf.data(), buf.size());
+        e.view = makeView(offset, F_DXT1, levels, w, h, 0);
+        return true;
+    }
+    if (!pow2) levels = 1;
+    uint32_t bytes = 0;
+    for (uint32_t l = 0; l < levels; l++) bytes += std::max(1u, w >> l) * std::max(1u, h >> l) * 4;
+    if (!(e.data = textureRoom(bytes, &offset))) return false;
+    uint32_t* out = static_cast<uint32_t*>(e.data);
+    for (uint32_t l = 0; l < levels; l++) {
+        const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+        buf.resize(size_t(lw) * lh * 4);
+        decodeTexture(src, fmt, lw, lh, tlut, tlutFmt, buf.data());
+        const uint32_t* in = reinterpret_cast<const uint32_t*>(buf.data());
+        if (!pow2) {
+            for (uint32_t i = 0; i < lw * lh; i++) out[i] = in[i] >> 8 | in[i] << 24;  // RGBA to ARGB
+        } else {
+            const uint32_t m = std::min(lw, lh), shift = 31 - __builtin_clz(m);
+            for (uint32_t y = 0; y < lh; y++)
+                for (uint32_t x = 0; x < lw; x++, in++) {
+                    const uint32_t block = (x >> shift) + (y >> shift);  // one of the two is 0
+                    out[(block << (2 * shift)) | spread(x & (m - 1)) | spread(y & (m - 1)) << 1] = *in >> 8 | *in << 24;
+                }
+        }
+        out += lw * lh;
+        src += texLevelBytes(fmt, lw, lh);
+    }
+    e.view = pow2 ? makeView(offset, F_SWIZZLED, levels, w, h, 0) : makeView(offset, F_LINEAR, 1, w, h, w * 4);
+    return true;
+}
+
+static void setTexture(int unit, const TexView& v, uint32_t wrap, uint32_t control, uint32_t filter) {
+    state(NV40TCL_TEX_OFFSET(unit), v.offset);
+    state(NV40TCL_TEX_FORMAT(unit), v.format);
+    state(NV40TCL_TEX_WRAP(unit), wrap);
+    state(NV40TCL_TEX_ENABLE(unit), control);
+    state(NV40TCL_TEX_SWIZZLE(unit), 0xAAE4);
+    state(NV40TCL_TEX_FILTER(unit), filter);
+    state(NV40TCL_TEX_SIZE0(unit), v.size0);
+    state(NV40TCL_TEX_SIZE1(unit), v.size1);
+}
+static const uint32_t PLAIN_WRAP = 3 | 3 << 8 | 3 << 16, TEX_ON = 1u << 31, CONV = 1 << 13;
+
+static void bindSampled(int unit, const TexView& v, uint32_t mode0, uint32_t mode1, uint32_t levels) {
+    static const uint8_t wrap[4] = {3, 1, 2, 1};
+    const uint32_t mag = (mode0 >> 4) & 1 ? 2 : 1, mf = (mode0 >> 5) & 7, lin = mf >> 2, mip = mf & 3;
+    uint32_t min = lin ? 2 : 1, minLod = 0, maxLod = 0, bias = 0;
+    if (levels > 1 && mip) {
+        min = mip == 1 ? (lin ? 4 : 3) : (lin ? 6 : 5);
+        minLod = (mode1 & 0xFF) << 4;  // sixteenths, to 4.8
+        maxLod = std::min(((mode1 >> 8) & 0xFF) << 4, (levels - 1) << 8);
+        bias = uint32_t(int8_t((mode0 >> 9) & 0xFF) * 8) & 0x1FFF;
+    }
+    setTexture(unit, v, wrap[mode0 & 3] | wrap[(mode0 >> 2) & 3] << 8 | 3 << 16, TEX_ON | minLod << 19 | maxLod << 7,
+               mag << 24 | min << 16 | CONV | bias);
+}
+
+static void bindMap(int map, float* outW, float* outH) {
+    const uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)], mode1 = g.bp[bpTexReg(BP_TX_MODE1, map)],
+                   img0 = g.bp[bpTexReg(BP_TX_IMAGE0, map)], tr = g.bp[bpTexReg(BP_TX_TLUT, map)];
+    const uint32_t w = (img0 & 0x3FF) + 1, h = ((img0 >> 10) & 0x3FF) + 1, fmt = (img0 >> 20) & 15;
+    const uint8_t* ptr = g.texImage[map];
+    *outW = float(w);
+    *outH = float(h);
+    auto ci = s_copies.find(ptr);
+    if (ci != s_copies.end()) {
+        if (unwrittenSince(ptr, ci->second.bytes, ci->second.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1); return; }
+        retire(ci->second.data);  // the game put something else there
+        s_copies.erase(ci);
+    }
+    if (!ptr) { bindSampled(map, s_white, mode0, 0, 1); return; }
+    uint32_t levels = 1;
+    if ((mode0 >> 5) & 3) {
+        const uint32_t maxLod = ((mode1 >> 8) & 0xFF) / 16, m = std::max(w, h);
+        while (levels <= maxLod && (m >> levels) >= 1) levels++;
+        levels = std::min(levels, 11u);
+    }
+    const bool pal = fmt >= 8 && fmt <= 10;
+    TexKey key;
+    memset(&key, 0, sizeof key);
+    key.ptr = ptr; key.fmt = fmt; key.w = w; key.h = h; key.levels = levels;
+    if (pal) { key.tlutOff = tr & 0x3FF; key.tlutFmt = (tr >> 10) & 3; }
+    const uint8_t* tlut = pal ? g.tlutMem + (key.tlutOff << 9) : nullptr;
+    const uint32_t tlutBytes = std::min(fmt == 8 ? 32u : fmt == 9 ? 512u : 0x8000u, TMEM_TLUT_SIZE - (key.tlutOff << 9));
+    TexEntry& e = s_textures[key];
+    bool fresh = !e.data, unwritten = false;
+    if (fresh) {
+        e.bytes = 0;
+        for (uint32_t l = 0; l < levels; l++) e.bytes += texLevelBytes(fmt, std::max(1u, w >> l), std::max(1u, h >> l));
+    }
+    if (!fresh && e.gen != s_gen && trustWriteStamps() && !e.hashAlways && unwrittenSince(ptr, e.bytes, e.clock)) {
+        unwritten = true;
+        if (g_displayFrames - e.frame < kRecheckFrames && (tlut ? hashBytes(tlut, tlutBytes) : 0) == e.tlutHash) e.gen = s_gen;
+    }
+    if (fresh || e.gen != s_gen) {
+        e.clock = writeClock();
+        e.frame = g_displayFrames;
+        const uint64_t dh = hashBytes(ptr, e.bytes), th = tlut ? hashBytes(tlut, tlutBytes) : 0;
+        if (unwritten && dh != e.dataHash) e.hashAlways = true;
+        if (dh != e.dataHash || th != e.tlutHash) fresh = true;
+        e.dataHash = dh;
+        e.tlutHash = th;
+        e.gen = s_gen;
+    }
+    e.drawn = g_displayFrames;
+    if (fresh && !upload(e, ptr, fmt, w, h, levels, tlut, key.tlutFmt)) {
+        static uint32_t said;
+        if (said++ < 20) port_log("[gx] no room for a %ux%u texture\n", w, h);
+        bindSampled(map, s_white, mode0, 0, 1);
+        return;
+    }
+    bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15);
+}
+
+unsigned efbCopyLookup(const void* addr, int* w, int* h) {
+    auto it = s_copies.find(addr);
+    if (it == s_copies.end()) return 0;
+    if (w) *w = it->second.w;
+    if (h) *h = it->second.h;
+    return it->second.offset;
+}
+
+// ------------------------------------------------------------------ batches
+template <class T> struct Grow {
+    T* data = nullptr;
+    size_t size = 0, cap = 0;
+    T* reserve(size_t extra) {
+        if (size + extra > cap) {
+            cap = std::max(size + extra, cap * 2 + 1024);
+            data = static_cast<T*>(realloc(data, cap * sizeof(T)));
+            if (!data) fatal("out of memory for a batch of %u KB", unsigned(cap * sizeof(T) >> 10));
+        }
+        return data + size;
+    }
+};
+struct Segment { bool arena; uint32_t first, count, vertices, indices; };
+static Grow<uint8_t> s_data;
+static Grow<uint32_t> s_index;
+static std::vector<Segment> s_segments;
+static PrimClass s_class;
+static uint32_t s_fmt, s_stride, s_count, s_arenaVertices, s_arenaIndices;
+static bool s_widened;
+static uint8_t* s_arena;
+static uint32_t s_arenaOffset, s_arenaUsed, s_arenaGen = 1;
+static uint8_t s_xfDirty = 15;  // matrices, normal matrices, second texture matrices, lights
+
+static void resetBatch() {
+    s_data.size = s_index.size = 0;
+    s_segments.clear();
+    s_count = s_arenaVertices = s_arenaIndices = 0;
+    s_widened = false;
+}
+void markXfMemDirty() { s_xfDirty = 15; }
+void onStateChange() { if (s_index.size || s_arenaIndices) flushBatch(); }
+PrimClass primClass(uint8_t op) { return op >= 0xB8 ? PRIM_POINTS : op >= 0xA8 ? PRIM_LINES : PRIM_TRIS; }
+
+static void joinBatch(PrimClass cls, uint32_t fmt, uint32_t stride) {
+    if ((s_count || s_arenaVertices) && (cls != s_class || fmt != s_fmt)) flushBatch();
+    s_class = cls;
+    s_fmt = fmt;
+    s_stride = stride;
+    s_data.size = size_t(s_count) * stride;
+}
+static void streamed(uint32_t n) {
+    if (!s_segments.empty()) {
+        Segment& l = s_segments.back();
+        if (!l.arena) l.count += n;
+        else s_segments.push_back(Segment{false, uint32_t(s_index.size), n, 0, 0});
+    }
+    s_index.size += n;
+}
+uint8_t* primitiveBegin(uint8_t op, uint32_t n, uint32_t fmt, uint32_t stride) {
+    joinBatch(primClass(op), fmt, stride);
+    return s_data.reserve(size_t(n) * stride);
+}
+uint32_t primitiveIndices(uint8_t op, uint32_t n, uint32_t base, uint32_t* w) {
+    uint32_t* const w0 = w;
+    auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { w[0] = base + a; w[1] = base + b; w[2] = base + c; w += 3; };
+    switch (op & 0xF8) {
+    case 0x80: case 0x88: for (uint32_t i = 0; i + 3 < n; i += 4) { tri(i, i + 1, i + 2); tri(i, i + 2, i + 3); } break;
+    case 0x90: for (uint32_t i = 0; i + 2 < n; i += 3) tri(i, i + 1, i + 2); break;
+    case 0x98: for (uint32_t i = 2; i < n; i++) { if (i & 1) tri(i - 1, i - 2, i); else tri(i - 2, i - 1, i); } break;
+    case 0xA0: for (uint32_t i = 2; i < n; i++) tri(0, i - 1, i); break;
+    case 0xA8: for (uint32_t i = 0; i + 1 < n; i += 2) { *w++ = base + i; *w++ = base + i + 1; } break;
+    case 0xB0: for (uint32_t i = 1; i < n; i++) { *w++ = base + i - 1; *w++ = base + i; } break;
+    default: for (uint32_t i = 0; i < n; i++) *w++ = base + i; break;
+    }
+    return uint32_t(w - w0);
+}
+void primitiveEnd(uint8_t op, uint32_t n) {
+    if (!s_ready || !n) return;
+    const uint32_t base = s_count;
+    s_count += n;
+    s_data.size = size_t(s_count) * s_stride;
+    streamed(primitiveIndices(op, n, base, s_index.reserve(size_t(n) * 3)));
+}
+void appendDecoded(PrimClass cls, uint32_t fmt, uint32_t stride, const uint8_t* verts, uint32_t n, const uint32_t* idx, uint32_t nidx) {
+    joinBatch(cls, fmt, stride);
+    if (!s_ready || !n) return;
+    memcpy(s_data.reserve(size_t(n) * stride), verts, size_t(n) * stride);
+    const uint32_t base = s_count;
+    s_count += n;
+    s_data.size = size_t(s_count) * stride;
+    uint32_t* w = s_index.reserve(nidx);
+    for (uint32_t i = 0; i < nidx; i++) w[i] = idx[i] + base;
+    streamed(nidx);
+}
+
+// 16-bit indices where they do; bit 0 of an index offset says they do not
+static uint32_t putIndices(void* to, uint32_t offset, const uint32_t* idx, uint32_t n, bool wide) {
+    if (wide) { memcpy(to, idx, n * 4); return offset | 1; }
+    uint32_t* o = static_cast<uint32_t*>(to);
+    for (uint32_t i = 0; i + 1 < n; i += 2) *o++ = idx[i] << 16 | idx[i + 1];
+    if (n & 1) *o = idx[n - 1] << 16;
+    return offset;
+}
+bool arenaEnabled() { return s_arena != nullptr; }
+uint32_t arenaGeneration() { return s_arenaGen; }
+bool batchUsesArena() { return s_arenaIndices != 0; }
+bool arenaUpload(const uint8_t* verts, uint32_t n, uint32_t stride, const uint32_t* idx, uint32_t nidx, ArenaRef& out) {
+    const uint32_t vb = (n * stride + 127) & ~127u, need = vb + ((nidx * 4 + 127) & ~127u);
+    if (!s_ready || need > ARENA_BYTES / 8) return false;
+    if (s_arenaUsed + need > ARENA_BYTES) {
+        flushBatch();
+        rsx_finish();
+        s_arenaUsed = 0;
+        s_arenaGen++;
+    }
+    memcpy(s_arena + s_arenaUsed, verts, size_t(n) * stride);
+    out.gen = s_arenaGen;
+    out.baseVertex = int32_t(s_arenaOffset + s_arenaUsed);
+    out.iOff = putIndices(s_arena + s_arenaUsed + vb, s_arenaOffset + s_arenaUsed + vb, idx, nidx, n > 65536);
+    s_arenaUsed += need;
+    return true;
+}
+void appendArena(PrimClass cls, uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t*) {
+    joinBatch(cls, fmt, stride);
+    if (!s_ready || !n || !nidx) return;
+    if (s_segments.empty() && s_index.size) s_segments.push_back(Segment{false, 0, uint32_t(s_index.size), 0, 0});
+    s_segments.push_back(Segment{true, 0, nidx, uint32_t(ref.baseVertex), uint32_t(ref.iOff)});
+    s_arenaVertices += n;
+    s_arenaIndices += nidx;
+}
+
+// Lines as wide as GXSetLineWidth asks, as two triangles each: widened along the shorter way on screen, by moving the
+// corners in the space before the position matrix
+static void widenLines() {
+    static Grow<uint8_t> verts;
+    static Grow<uint32_t> idx;
+    const VtxFmtLayout& l = vtxFmtLayout(s_fmt);
+    const uint32_t st = s_stride, defIdx = g.xfReg[XFR_MATIDX_A] & 63, lines = uint32_t(s_index.size / 2);
+    const float P[4] = {xff(XFR_PROJ), xff(XFR_PROJ + 1), xff(XFR_PROJ + 2), xff(XFR_PROJ + 3)};
+    const float vx = xff(XFR_VIEWPORT), vy = xff(XFR_VIEWPORT + 1), lw = float(g.bp[BP_LPSIZE] & 0xFF) / 6.0f;
+    const bool ortho = g.xfReg[XFR_PROJ + 6] & 1;
+    verts.size = idx.size = 0;
+    uint8_t* vo = verts.reserve(size_t(lines) * 4 * st);
+    uint32_t* io = idx.reserve(size_t(lines) * 6);
+    for (uint32_t n = 0; n < lines; n++) {
+        const uint8_t* end[2] = {s_data.data + size_t(s_index.data[2 * n]) * st, s_data.data + size_t(s_index.data[2 * n + 1]) * st};
+        float w[2], sx[2], sy[2], m[2][12];
+        for (int e = 0; e < 2; e++) {
+            float pos[3], view[3];
+            memcpy(pos, end[e], 12);
+            memcpy(m[e], &g.xfMem[((s_fmt & VF_MTX) ? (end[e][l.mtx] & 63) : defIdx) * 4], 48);
+            for (int r = 0; r < 3; r++) view[r] = m[e][4 * r] * pos[0] + m[e][4 * r + 1] * pos[1] + m[e][4 * r + 2] * pos[2] + m[e][4 * r + 3];
+            w[e] = ortho ? 1.0f : -view[2];
+            const float aw = std::max(fabsf(w[e]), 1e-6f);
+            sx[e] = vx * (P[0] * view[0] + (ortho ? P[1] : P[1] * view[2])) / aw;
+            sy[e] = vy * (P[2] * view[1] + (ortho ? P[3] : P[3] * view[2])) / aw;
+        }
+        const bool inX = fabsf(sy[1] - sy[0]) > fabsf(sx[1] - sx[0]);
+        for (int e = 0; e < 2; e++) {
+            const float* a = m[e];
+            const float k = inX ? vx * P[0] : vy * P[2], d = k != 0.0f ? 0.5f * lw * w[e] / k : 0.0f;
+            // one column of the inverse of the matrix's 3x3
+            float dp[3] = {0, 0, 0};
+            const float c0 = a[5] * a[10] - a[6] * a[9], c1 = a[6] * a[8] - a[4] * a[10], c2 = a[4] * a[9] - a[5] * a[8];
+            const float det = a[0] * c0 + a[1] * c1 + a[2] * c2;
+            if (fabsf(det) > 1e-20f) {
+                dp[0] = d * (inX ? c0 : a[2] * a[9] - a[1] * a[10]) / det;
+                dp[1] = d * (inX ? c1 : a[0] * a[10] - a[2] * a[8]) / det;
+                dp[2] = d * (inX ? c2 : a[1] * a[8] - a[0] * a[9]) / det;
+            }
+            for (int side = 0; side < 2; side++) {
+                uint8_t* v = vo + size_t(4 * n + 2 * e + side) * st;
+                memcpy(v, end[e], st);
+                float pos[3];
+                memcpy(pos, v, 12);
+                for (int c = 0; c < 3; c++) pos[c] += side ? dp[c] : -dp[c];
+                memcpy(v, pos, 12);
+            }
+        }
+        const uint32_t b = 4 * n, q[6] = {b, b + 1, b + 3, b, b + 3, b + 2};
+        memcpy(io + 6 * n, q, sizeof q);
+    }
+    verts.size = size_t(lines) * 4 * st;
+    idx.size = size_t(lines) * 6;
+    std::swap(verts, s_data);
+    std::swap(idx, s_index);
+    s_count = lines * 4;
+    s_class = PRIM_TRIS;
+    s_widened = true;
+}
+
+// ------------------------------------------------------------------ state
+static void setTarget(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h) {
+    rsx_target(colour, pitch, depth, depthPitch, w, h);
+    rsx_cmd(NV40TCL_VIEWPORT_HORIZ, 2);
+    rsx_word(w << 16);
+    rsx_word(h << 16);
+}
+static void efbTarget() { setTarget(s_efb, EFB_PITCH, s_zeta, EFB_PITCH, EFB_W, EFB_H); }
+
+static void viewport(float sx, float sy, float sz, float ox, float oy, float oz) {
+    const float v[8] = {ox, oy, oz, 0, sx, sy, sz, 0};
+    bool same = true;
+    for (int i = 0; i < 8; i++) {
+        const uint32_t r = (NV40TCL_VIEWPORT_OFFSET >> 2) + i;
+        same = same && s_known[r] && s_value[r] == bits(v[i]);
+        s_known[r] = 1;
+        s_value[r] = bits(v[i]);
+    }
+    if (same) return;
+    rsx_cmd(NV40TCL_VIEWPORT_OFFSET, 8);
+    memcpy(gRsxAt, v, 32);
+    gRsxAt += 8;
+}
+static void scissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    state(NV40TCL_SCISSOR_HORIZ, w << 16 | x);
+    state(NV40TCL_SCISSOR_HORIZ + 4, h << 16 | y);
+}
+
+static bool applyState() {  // false: nothing of it can be seen
+    const uint32_t tl = g.bp[BP_SCISSOR_TL], br = g.bp[BP_SCISSOR_BR];
+    const int x0 = std::max(0, int((tl >> 12) & 0x7FF) - 342), y0 = std::max(0, int(tl & 0x7FF) - 342);
+    const int x1 = std::min(int(EFB_W), int((br >> 12) & 0x7FF) - 341), y1 = std::min(int(EFB_H), int(br & 0x7FF) - 341);
+    if (x1 <= x0 || y1 <= y0) return false;
+    scissor(x0, y0, x1 - x0, y1 - y0);
+    const float zs = xff(XFR_VIEWPORT + 2) / 16777215.0f, zo = xff(XFR_VIEWPORT + 5) / 16777215.0f;
+    viewport(xff(XFR_VIEWPORT), xff(XFR_VIEWPORT + 1), zs * 0.5f, xff(XFR_VIEWPORT + 3) - 342.0f, xff(XFR_VIEWPORT + 4) - 342.0f, zo - zs * 0.5f);
+    state(NV40TCL_DEPTH_CONTROL, g.xfReg[0x05] == 0 ? 1 : 1 << 4);  // clip at near and far, or clamp
+
+    const uint32_t cull = (g.bp[BP_GENMODE] >> 14) & 3;
+    const bool culls = cull && s_class == PRIM_TRIS && !s_widened;
+    state(NV40TCL_CULL_FACE_ENABLE, culls);
+    if (culls) state(NV40TCL_CULL_FACE, cull == 1 ? 0x405 : cull == 2 ? 0x404 : 0x408);
+
+    const uint32_t z = g.bp[BP_ZMODE];
+    state(NV40TCL_DEPTH_TEST_ENABLE, z & 1);
+    if (z & 1) state(NV40TCL_DEPTH_FUNC, 0x200 + ((z >> 1) & 7));
+    state(NV40TCL_DEPTH_WRITE_ENABLE, (z & 1) && (z >> 4 & 1));
+
+    const bool hasAlpha = (g.bp[BP_PE_CONTROL] & 7) == 1;
+    const uint32_t cm = g.bp[BP_CMODE0], cm1 = g.bp[BP_CMODE1];
+    const bool constAlpha = cm1 >> 8 & 1;
+    state(NV40TCL_COLOR_MASK, (cm >> 3 & 1 ? 0x00010101 : 0) | (hasAlpha && ((cm >> 4 & 1) || constAlpha) ? 0x01000000 : 0));
+    static const uint16_t srcF[8] = {0, 1, 0x306, 0x307, 0x302, 0x303, 0x304, 0x305}, dstF[8] = {0, 1, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305};
+    auto factor = [&](uint32_t f) { return hasAlpha ? f : f == 0x304 ? 1u : f == 0x305 ? 0u : f; };
+    const uint32_t ADD = 0x8006, REVSUB = 0x800B, CONST_ALPHA = 0x8003;
+    uint32_t s = 1, d = 0, eq = ADD, eqA = ADD;
+    const bool blends = cm & 1, logic = !blends && (cm >> 1 & 1);
+    if (blends && (cm >> 11 & 1)) { s = d = 1; eq = eqA = REVSUB; }
+    else if (blends) { s = factor(srcF[(cm >> 8) & 7]); d = factor(dstF[(cm >> 5) & 7]); }
+    uint32_t sA = s, dA = d;
+    if (constAlpha) { sA = CONST_ALPHA; dA = 0; eqA = ADD; state(NV40TCL_BLEND_COLOR, (cm1 & 0xFF) << 24); }
+    const bool on = !logic && (blends || constAlpha);
+    state(NV40TCL_BLEND_ENABLE, on);
+    if (on) {
+        state(NV40TCL_BLEND_FUNC_SRC, sA << 16 | s);
+        state(NV40TCL_BLEND_FUNC_SRC + 4, dA << 16 | d);
+        state(NV40TCL_BLEND_EQUATION, eqA << 16 | eq);
+    }
+    state(NV40TCL_COLOR_LOGIC_OP_ENABLE, logic);
+    if (logic) {
+        static const uint16_t op[16] = {0x1500, 0x1501, 0x1502, 0x1503, 0x1504, 0x1505, 0x1506, 0x1507,
+                                        0x1508, 0x1509, 0x150A, 0x150B, 0x150C, 0x150D, 0x150E, 0x150F};
+        state(NV40TCL_COLOR_LOGIC_OP, op[(cm >> 12) & 15]);
+    }
+    if (s_class == PRIM_POINTS) state(NV40TCL_POINT_SIZE, bits(std::max(1.0f, float((g.bp[BP_LPSIZE] >> 8) & 0xFF) / 6.0f)));
+    return true;
+}
+
+static void rgba(uint32_t v, float o[4]) { for (int i = 0; i < 4; i++) o[i] = float((v >> (24 - 8 * i)) & 255) / 255.0f; }
+
+static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t scaled) {
+    if (s_xfDirty & 1) constants(VC_MTX, reinterpret_cast<const float(*)[4]>(&g.xfMem[0]), 64);
+    bool lit = false, post = g.xfReg[XFR_DUALTEX] & 1;
+    for (int i = 0; i < 4; i++) lit |= (g.xfReg[XFR_COLOR0CTRL + i] & 2) != 0;
+    if (lit && (s_xfDirty & 2)) {
+        float n[32][4];
+        for (int i = 0; i < 32; i++) { memcpy(n[i], &g.xfMem[0x400 + i * 3], 12); n[i][3] = 0; }
+        constants(VC_NRM, n, 32);
+    }
+    if (lit && (s_xfDirty & 8)) {
+        float l[40][4];
+        memset(l, 0, sizeof l);
+        for (int i = 0; i < 8; i++) {
+            const uint32_t* m = &g.xfMem[0x600 + i * 16];
+            rgba(m[3], l[i * 5]);
+            for (int r = 0; r < 4; r++) memcpy(l[i * 5 + 1 + r], m + 4 + r * 3, 12);
+        }
+        constants(VC_LIGHT, l, 40);
+    }
+    if (post && (s_xfDirty & 4)) constants(VC_POST, reinterpret_cast<const float(*)[4]>(&g.xfMem[0x500]), 64);
+    s_xfDirty &= ~(1 | (lit ? 10 : 0) | (post ? 4 : 0));
+
+    const float P[6] = {xff(XFR_PROJ), xff(XFR_PROJ + 1), xff(XFR_PROJ + 2), xff(XFR_PROJ + 3), xff(XFR_PROJ + 4), xff(XFR_PROJ + 5)};
+    // GX's depth runs from -w to 0, the RSX's from -w to w; what lies exactly on the far plane stays
+    const float far = 0.9999997f;
+    float p[4][4] = {{P[0], 0, P[1], 0}, {0, P[2], P[3], 0}, {0, 0, 2 * P[4] - far, 2 * P[5]}, {0, 0, -1, 0}};
+    if (g.xfReg[XFR_PROJ + 6] & 1) {
+        const float o[4][4] = {{P[0], 0, 0, P[1]}, {0, P[2], 0, P[3]}, {0, 0, 2 * P[4], 2 * P[5] + far}, {0, 0, 0, 1}};
+        memcpy(p, o, sizeof p);
+    }
+    constants(VC_PROJ, p, 4);
+    float ch[4][4];
+    rgba(g.xfReg[XFR_AMB0], ch[0]); rgba(g.xfReg[XFR_AMB0 + 1], ch[1]);
+    rgba(g.xfReg[XFR_MAT0], ch[2]); rgba(g.xfReg[XFR_MAT0 + 1], ch[3]);
+    constants(VC_AMB, ch, 4);
+    const uint32_t a = g.xfReg[XFR_MATIDX_A], b = g.xfReg[XFR_MATIDX_B];
+    const float ix[3][4] = {{float(a & 63), float(a >> 6 & 63), float(a >> 12 & 63), float(a >> 18 & 63)},
+                            {float(a >> 24 & 63), float(b & 63), float(b >> 6 & 63), float(b >> 12 & 63)}, {float(b >> 18 & 63), 0, 0, 0}};
+    constants(VC_IDX, ix, 3);
+    if (scaled) constants(VC_SCALE, scale, 8);
+    constants(VC_K, &kVpK, 1);
+}
+
+static void colourNumbers(float n[FC_COUNT][4], const float texW[8], const float texH[8]) {
+    for (int i = 0; i < 4; i++) {
+        const uint32_t ra = g.bp[BP_TEV_REG + 2 * i], bg = g.bp[BP_TEV_REG + 2 * i + 1], ka = g.kreg[2 * i], kb = g.kreg[2 * i + 1];
+        const float k = 1.0f / 255.0f;
+        n[FC_TEV + i][0] = sext11(ra & 0x7FF) * k; n[FC_TEV + i][1] = sext11(bg >> 12 & 0x7FF) * k;
+        n[FC_TEV + i][2] = sext11(bg & 0x7FF) * k; n[FC_TEV + i][3] = sext11(ra >> 12 & 0x7FF) * k;
+        n[FC_KONST + i][0] = (ka & 0xFF) * k; n[FC_KONST + i][1] = (kb >> 12 & 0xFF) * k;
+        n[FC_KONST + i][2] = (kb & 0xFF) * k; n[FC_KONST + i][3] = (ka >> 12 & 0xFF) * k;
+    }
+    auto fogFloat = [](uint32_t r) { uint32_t b = (r >> 19 & 1) << 31 | (r >> 11 & 0xFF) << 23 | (r & 0x7FF) << 12; float f; memcpy(&f, &b, 4); return f; };
+    const int bs = int(g.bp[BP_FOG2] & 31);
+    n[FC_FOG][0] = ldexpf(fogFloat(g.bp[BP_FOG0]), bs);
+    n[FC_FOG][1] = ldexpf(float(g.bp[BP_FOG1] & 0xFFFFFF) / 8388638.0f, bs - 1);
+    n[FC_FOG][2] = fogFloat(g.bp[BP_FOG3]);
+    rgba(g.bp[BP_FOG_COLOR] << 8 | 255, n[FC_FOGCOLOR]);
+    const uint32_t ac = g.bp[BP_ALPHACOMPARE];
+    n[FC_ALPHA][0] = alphaThreshold(ac >> 16 & 7, ac & 0xFF);
+    n[FC_ALPHA][1] = alphaThreshold(ac >> 19 & 7, ac >> 8 & 0xFF);
+    for (int m = 0; m < 8; m++) {
+        const float w = texW[m] > 0 ? texW[m] : 1.0f, h = texH[m] > 0 ? texH[m] : 1.0f;
+        n[FC_SIZE + m][0] = w; n[FC_SIZE + m][1] = h; n[FC_SIZE + m][2] = 1.0f / w; n[FC_SIZE + m][3] = 1.0f / h;
+    }
+    for (int m = 0; m < 3; m++) {
+        const uint32_t* r = &g.bp[BP_IND_MTX + 3 * m];
+        const int sc = int((r[0] >> 22 & 3) | (r[1] >> 22 & 3) << 2 | (r[2] >> 22 & 3) << 4) - 17;
+        const float k = sc >= 24 ? 0.0f : ldexpf(1.0f / 1024.0f, sc);  // shifted that far, nothing is left of it
+        for (int c = 0; c < 3; c++) {
+            n[FC_INDROW + 2 * m][c] = sext11(r[c] & 0x7FF) * k;
+            n[FC_INDROW + 2 * m + 1][c] = sext11(r[c] >> 11 & 0x7FF) * k;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        const uint32_t ss = (g.bp[i < 2 ? BP_RAS1_SS0 : BP_RAS1_SS1] >> ((i & 1) * 8)) & 0xFF;
+        n[FC_INDSCALE + i][0] = 1.0f / float(1 << (ss & 15));
+        n[FC_INDSCALE + i][1] = 1.0f / float(1 << (ss >> 4 & 15));
+    }
+}
+
+static uint32_t s_layout = ~0u;  // the vertex format the arrays are set up for
+static void vertexLayout() {
+    if (s_layout == s_fmt) return;
+    s_layout = s_fmt;
+    const VtxFmtLayout& l = vtxFmtLayout(s_fmt);
+    enum { FLOAT = 2, NORMAL_BYTE = 4, BYTE = 7 };
+    auto attr = [&](int slot, bool on, uint32_t at, uint32_t n, uint32_t type) {
+        state(NV40TCL_VTXFMT(slot), on ? s_stride << 8 | n << 4 | type : 2);
+        if (on) state(NV40TCL_VTXBUF_ADDRESS(slot), at);
+    };
+    attr(VA_POS, true, 0, 3, FLOAT);
+    attr(VA_NRM, s_fmt & VF_NRM, l.nrm, 3, FLOAT);
+    attr(VA_BIN, s_fmt & VF_NBT, l.nrm + 12, 3, FLOAT);
+    attr(VA_TAN, s_fmt & VF_NBT, l.nrm + 24, 3, FLOAT);
+    for (int c = 0; c < 2; c++) attr(VA_CLR0 + c, s_fmt & (VF_CLR0 << c), l.clr[c], 4, NORMAL_BYTE);
+    attr(VA_MTXA, s_fmt & VF_MTX, l.mtx, 4, BYTE);
+    attr(VA_MTXB, s_fmt & VF_MTX, l.mtx + 4, 4, BYTE);
+    for (int t = 0; t < 8; t++) attr(VA_TEX0 + t, s_fmt & (VF_TEX0 << t), l.tex[t], 2, FLOAT);
+}
+
+static const uint32_t BASE_OFFSET = 0x1738;  // added to every attribute's address
+static void drawIndexed(uint32_t mode, uint32_t vertices, uint32_t indices, uint32_t count) {
+    rsx_room();
+    state(BASE_OFFSET, vertices);
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    rsx_cmd(NV40TCL_VB_INDEX_BATCH_OFFSET, 2);
+    rsx_word(indices & ~1u);
+    rsx_word(indices & 1 ? 0 : 1 << 4);
+    rsx_reg(NV40TCL_BEGIN_END, mode);
+    for (uint32_t at = 0; at < count;) {
+        const uint32_t n = std::min((count - at + 255) / 256, 2000u);
+        rsx_room();
+        rsx_word(0x40000000 | n << 18 | NV40TCL_VB_INDEX_BATCH_DRAW);
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t m = std::min(count - at, 256u);
+            rsx_word((m - 1) << 24 | at);
+            at += m;
+        }
+    }
+    rsx_reg(NV40TCL_BEGIN_END, 0);
+}
+
+// Pixels the alpha test drops still write their depth when the test comes after the depth test
+static bool depthWithoutAlpha() {
+    const uint32_t f = (g.bp[BP_ALPHACOMPARE] >> 16) & 0xFF;
+    return (g.bp[BP_PE_CONTROL] & (1 << 6)) && (g.bp[BP_ZMODE] & 0x11) == 0x11 && f != 0x3F && f != 0x7F;
+}
+
+void flushBatch() {
+    if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
+    if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
+    const uint32_t vbytes = uint32_t(s_data.size), ibytes = uint32_t(s_index.size * 4);
+    if (!rsx_ring_reserve(((vbytes + 127) & ~127u) + ((ibytes + 127) & ~127u) + 32768)) {
+        port_log("[gx] a batch of %u KB does not fit\n", vbytes >> 10);
+        resetBatch();
+        return;
+    }
+    rsx_room();
+    if (!applyState()) { resetBatch(); return; }
+
+    float texW[8] = {0}, texH[8] = {0}, scale[8][4];
+    const uint32_t gen = g.bp[BP_GENMODE], stages = ((gen >> 10) & 15) + 1, inds = std::min((gen >> 16) & 7, 4u);
+    uint32_t used = 0, scaled = 0, proj;
+    for (uint32_t s = 0; s < stages; s++) {
+        const uint32_t ord = (g.bp[BP_TREF + (s >> 1)] >> ((s & 1) * 12)) & 0x3FF;
+        if (ord >> 6 & 1) used |= 1u << (ord & 7);
+    }
+    for (uint32_t i = 0; i < inds; i++) used |= 1u << ((g.bp[BP_RAS1_IREF] >> (6 * i)) & 7);
+    for (int m = 0; m < 8; m++) if (used >> m & 1) bindMap(m, &texW[m], &texH[m]);
+    if (s_texChanged) { rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); s_texChanged = false; }
+    // coordinates given in units of a size of their own
+    for (auto& s : scale) s[0] = s[1] = s[2] = s[3] = 1.0f;
+    for (uint32_t s = 0; s < stages; s++) {
+        const uint32_t ord = (g.bp[BP_TREF + (s >> 1)] >> ((s & 1) * 12)) & 0x3FF, map = ord & 7, coord = (ord >> 3) & 7;
+        if (!g.tcManual[coord] || texW[map] <= 0) continue;
+        scale[coord][0] = float((g.bp[BP_SU_SSIZE + 2 * coord] & 0xFFFF) + 1) / texW[map];
+        scale[coord][1] = float((g.bp[BP_SU_SSIZE + 2 * coord + 1] & 0xFFFF) + 1) / texH[map];
+        scaled |= 1u << coord;
+    }
+
+    VpEntry& vp = vertexProgram(s_fmt, scaled, &proj);
+    FpEntry& fp = fragmentProgram(proj);
+    if (!vp.ok || !fp.ok) { resetBatch(); return; }
+    rsx_room();
+    useVp(vp);
+    vertexConstants(vp, scale, scaled);
+    float num[FC_COUNT][4];
+    memset(num, 0, sizeof num);
+    colourNumbers(num, texW, texH);
+    vertexLayout();
+    uint32_t vat = 0, iat = 0;
+    if (ibytes) {
+        memcpy(rsx_ring(vbytes, &vat), s_data.data, vbytes);
+        void* to = rsx_ring(ibytes, &iat);
+        iat = putIndices(to, iat, s_index.data, uint32_t(s_index.size), s_count > 65536);
+    }
+    const uint32_t mode = s_class == PRIM_TRIS ? 5 : s_class == PRIM_LINES ? 2 : 1, step = iat & 1 ? 4 : 2;
+    auto draw = [&] {
+        if (s_segments.empty()) { drawIndexed(mode, vat, iat, uint32_t(s_index.size)); return; }
+        for (const Segment& s : s_segments) {
+            if (s.arena) drawIndexed(mode, s.vertices, s.indices, s.count);
+            else drawIndexed(mode, vat, iat + s.first * step, s.count);
+        }
+    };
+    useFp(fp, num);
+    if (depthWithoutAlpha()) {
+        state(NV40TCL_DEPTH_WRITE_ENABLE, 0);
+        draw();
+        useFp(s_flatFp, num);
+        state(NV40TCL_COLOR_MASK, 0);
+        state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
+    }
+    draw();
+    s_frameDraws++;
+    s_frameVertices += s_count + s_arenaVertices;
+    if (!(s_frameDraws & 15)) rsx_submit();
+    resetBatch();
+}
+
+// ------------------------------------------------------------------ copies of the screen
+static void clearRect(int x, int y, int w, int h, uint32_t colour, uint32_t depth, uint32_t mask) {
+    scissor(x, y, w, h);
+    state(NV40TCL_COLOR_MASK, 0x01010101);
+    state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
+    rsx_reg(NV40TCL_CLEAR_VALUE_COLOR, colour);
+    rsx_reg(NV40TCL_CLEAR_VALUE_DEPTH, depth << 8);
+    rsx_reg(NV40TCL_CLEAR_BUFFERS, mask);
+}
+
+// Draws the EFB's rectangle (x, y, w, h) over one of the current target
+static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH) {
+    static const float none[FC_COUNT][4] = {};
+    rsx_room();
+    rsx_ring_reserve(32768);
+    state(NV40TCL_DEPTH_TEST_ENABLE, 0);
+    state(NV40TCL_DEPTH_WRITE_ENABLE, 0);
+    state(NV40TCL_BLEND_ENABLE, 0);
+    state(NV40TCL_COLOR_LOGIC_OP_ENABLE, 0);
+    state(NV40TCL_CULL_FACE_ENABLE, 0);
+    state(NV40TCL_COLOR_MASK, 0x01010101);
+    state(NV40TCL_DEPTH_CONTROL, 1 << 4);
+    scissor(tx, ty, tw, th);
+    viewport(targetW * 0.5f, targetH * 0.5f, 0.5f, targetW * 0.5f, targetH * 0.5f, 0.5f);
+    rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);  // what is still being drawn there
+    rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
+    setTexture(0, makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, EFB_W, EFB_H, EFB_PITCH), PLAIN_WRAP, TEX_ON,
+               (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV);
+    useVp(s_blitVp);
+    useFp(fp, none);
+    float v[4][4];
+    for (int i = 0; i < 4; i++) {
+        const float a = i == 1 || i == 2, b = i >= 2;
+        const float corner[4] = {float(tx + a * tw) * 2.0f / targetW - 1.0f, float(ty + b * th) * 2.0f / targetH - 1.0f,
+                                 (x + a * w) / EFB_W, (y + b * h) / EFB_H};
+        memcpy(v[i], corner, 16);
+    }
+    uint32_t at;
+    memcpy(rsx_ring(sizeof v, &at), v, sizeof v);
+    for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), i == VA_POS || i == VA_TEX0 ? 16 << 8 | 2 << 4 | 2 : 2);
+    state(NV40TCL_VTXBUF_ADDRESS(VA_POS), 0);
+    state(NV40TCL_VTXBUF_ADDRESS(VA_TEX0), 8);
+    s_layout = ~0u;
+    state(BASE_OFFSET, at);
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    rsx_reg(NV40TCL_BEGIN_END, 8);
+    rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
+    rsx_reg(NV40TCL_BEGIN_END, 0);
+}
+
+static FpEntry& copyFp(uint32_t mode) {
+    FpEntry& e = s_copyFps[mode];
+    if (e.code.words.empty()) buildCopyFp(mode, e.code);
+    return e;
+}
+
+static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
+    const uint32_t fmt = ((ctrl >> 3) & 1) << 3 | ((ctrl >> 4) & 7), pix = g.bp[BP_PE_CONTROL] & 7;
+    const bool half = ctrl >> 9 & 1, depth = pix == 3;
+    const int ow = std::max(1, half ? w / 2 : w), oh = std::max(1, half ? h / 2 : h);
+    const uint32_t pitch = (ow * 4 + 63) & ~63u;
+    Copy& c = s_copies[g.copyDest];
+    if (!c.data || c.w != ow || c.h != oh) {
+        retire(c.data);
+        c.data = textureRoom(pitch * oh, &c.offset);
+        if (!c.data) { s_copies.erase(g.copyDest); port_log("[gx] no room for a copy of %dx%d\n", ow, oh); return; }
+        c.w = ow;
+        c.h = oh;
+        c.pitch = pitch;
+        c.view = makeView(c.offset, F_LINEAR, 1, ow, oh, pitch);
+    }
+    c.clock = writeClock();
+    c.bytes = std::max(1u, texLevelBytes(copyLayout(fmt, depth), ow, oh));
+    const uint32_t mode = fmt | (((ctrl >> 15) & 3) == 3 ? 16 : 0) | (depth ? 32 : 0) | (pix != 1 ? 64 : 0);
+    rsx_room();
+    setTarget(c.offset, pitch, s_noZeta, s_noZetaPitch, ow, oh);
+    blit(copyFp(mode), depth, half && !depth, float(x), float(y), float(w), float(h), 0, 0, ow, oh, ow, oh);
+    rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
+    s_texChanged = true;
+    rsx_room();
+    efbTarget();
+}
+
+static void show(int x, int y, int w, int h) {
+    int pw = std::min(int(gScreenH * 4 / 3), int(gScreenW));  // 4:3 in the middle
+    if (gScreenH < 700) pw = gScreenW;
+    rsx_room();
+    setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
+    clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
+    blit(copyFp(6 | 64), false, true, float(x), float(y), float(w), float(h), (gScreenW - pw) / 2, 0, pw, gScreenH, gScreenW, gScreenH);
+    rsx_show();
+    rsx_room();
+    efbTarget();
+}
+
+static void countFrame() {
+    static uint32_t draws, vertices, copies;
+    draws += s_frameDraws;
+    vertices += s_frameVertices;
+    copies += s_frameCopies;
+    s_frameDraws = s_frameVertices = s_frameCopies = 0;
+    if (g_displayFrames > 5 && g_displayFrames % 300) return;
+    const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 300 ? 295 : 300) : 1;
+    port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u KB free\n",
+             g_displayFrames, draws / n, vertices / n, copies / n, unsigned(s_vps.size()), unsigned(s_fps.size()),
+             unsigned(s_textures.size()), s_uploads, s_dropped, ps3_free_kb());
+    draws = vertices = copies = 0;
+}
+
+void executeCopy(uint32_t ctrl) {
+    if (!s_ready) return;
+    flushBatch();
+    const uint32_t src = g.bp[BP_COPY_SRC_TL], size = g.bp[BP_COPY_SRC_WH];
+    const int x = std::min(int(src & 0x3FF), EFB_W - 1), y = std::min(int((src >> 10) & 0x3FF), EFB_H - 1);
+    const int w = std::min(int(size & 0x3FF) + 1, EFB_W - x), h = std::min(int((size >> 10) & 0x3FF) + 1, EFB_H - y);
+    const bool disp = ctrl >> 14 & 1;
+    s_frameCopies++;
+    if (disp) show(x, y, w, h);
+    else copyToTexture(ctrl, x, y, w, h);
+    if (ctrl >> 11 & 1) {  // cleared behind the copy, as far as the write enables let it
+        const uint32_t ar = g.bp[BP_CLEAR_AR], gb = g.bp[BP_CLEAR_GB], cm = g.bp[BP_CMODE0];
+        const bool hasAlpha = (g.bp[BP_PE_CONTROL] & 7) == 1;
+        uint32_t mask = 0;
+        if (cm >> 3 & 1) mask |= 0x70;
+        if (hasAlpha && (cm >> 4 & 1)) mask |= 0x80;
+        if (g.bp[BP_ZMODE] >> 4 & 1) mask |= 3;
+        if (mask) clearRect(x, y, w, h, (hasAlpha ? ar >> 8 & 255 : 255) << 24 | (ar & 255) << 16 | (gb & 0xFFFF), g.bp[BP_CLEAR_Z] & 0xFFFFFF, mask);
+    }
+    if (!disp) return;
+    g_displayFrames++;
+    freeOld(false);
+    countFrame();
+}
+
+static bool start() {
+    if (!rsx_open()) return false;
+    void* arena;
+    s_noZetaPitch = std::max(gScreenW, uint32_t(EFB_W)) * 4;
+    if (!rsx_alloc(EFB_PITCH * EFB_H, &s_efb) || !rsx_alloc(EFB_PITCH * EFB_H, &s_zeta) ||
+        !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_H)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
+        return false;
+    s_arena = static_cast<uint8_t*>(arena);
+    uint32_t at;
+    uint32_t* white = static_cast<uint32_t*>(rsx_alloc(128, &at));
+    if (!white) return false;
+    *white = 0xFFFFFFFF;
+    s_white = makeView(at, F_LINEAR, 1, 1, 1, 64);
+    buildBlitVp(s_blitVp.code);
+    buildFlatFp(s_flatFp.code);
+
+    rsx_room();
+    efbTarget();
+    state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF);
+    for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);  // all four numbers of each
+    for (int i = 0; i < 8; i++) { rsx_cmd(NV40TCL_VIEWPORT_CLIP_HORIZ(i), 2); rsx_word(4095u << 16); rsx_word(4095u << 16); }
+    rsx_cmd(NV40TCL_DEPTH_RANGE, 2);
+    rsx_word(bits(0.0f));
+    rsx_word(bits(1.0f));
+    state(NV40TCL_FRONT_FACE, 0x900);  // clockwise
+    state(NV40TCL_SHADE_MODEL, 0x1D01);
+    state(NV40TCL_MRT_COLOR_MASK, 0);
+    state(NV40TCL_ALPHA_TEST_ENABLE, 0);
+    state(NV40TCL_STENCIL_FRONT_ENABLE, 0);
+    state(NV40TCL_STENCIL_BACK_ENABLE, 0);
+    state(NV40TCL_DITHER_ENABLE, 0);
+    state(NV40TCL_TWO_SIDE_LIGHT_EN, 0);
+    state(NV40TCL_POLYGON_OFFSET_FILL_ENABLE, 0);
+    state(NV40TCL_CLIP_PLANE_ENABLE, 0);
+    for (int i = 0; i < 16; i++) { state(NV40TCL_VTXFMT(i), 2); state(NV40TCL_VTXBUF_ADDRESS(i), 0); }
+    clearRect(0, 0, EFB_W, EFB_H, 0xFF000000, 0xFFFFFF, 0xF3);
+    return true;
+}
+}  // namespace gx
+
+extern "C" {
+int GXPC_InitAuto(float) {
+    if (gx::s_ready) return 1;
+    gx::resetState();
+    if (!gx::start()) { port_log("[gx] the RSX could not be set up\n"); return 0; }
+    gx::s_ready = true;
+    port_log("[gx] ready, %u KB free\n", ps3_free_kb());
+    return 1;
+}
+uint32_t GXPC_FrameCount(void) { return gx::g_displayFrames; }
+void GXPC_InvalidateRange(const void* p, uint32_t size) { gx::memoryWritten(p, size); }
+}

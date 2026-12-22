@@ -24,6 +24,7 @@ export PS3="$BASE -w -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3
   echo "game c 0 $D/libs/dolphin/src/pad/Padclamp.c libs/dolphin/src/pad/Padclamp.c"
   cd "$P"; { find platform -name '*.c' -o -name '*.cpp'; ls ext/*/{net,sync,host}/*.cpp 2>/dev/null; } | grep -vE '/tests?/|/tools/|third_party|mods/eclipse|windows|platform/gx/' | sort | while read -r f; do case $f in *.c) echo "plat c 0 $P/$f $f";; *) echo "plat c++ 0 $P/$f $f";; esac; done
 grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_loader|gx_(cheat_menu|warp_menu|quit_prompt|savestate_overlay|ext_overlay|autosave_overlay|coop_overlay|glthread|hdr|hires|overlay|platform|render|shader|texture|mod_layer)' | sed 's,^,platform/gx/,' | while read -r f; do echo "gx c++ 0 $P/$f $f"; done
+  echo "gx c++ 0 $P/platform/gx/src/gx_texcodec.cpp platform/gx/src/gx_texcodec.cpp"
   for f in Base Geometry Light Pixel Tev Transform; do echo "gd c 0 $D/libs/dolphin/src/gd/GD$f.c gd/GD$f.c"; done
   for f in THPDec THPAudio; do echo "game c 0 $O/patched/libs/dolphin/src/thp/$f.c thp/$f.c"; done
   echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"

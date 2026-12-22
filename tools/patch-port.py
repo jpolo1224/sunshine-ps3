@@ -74,6 +74,17 @@ edit('platform/port_runtime.cpp',
      ('#include <sys/mman.h>\n', '#include <malloc.h>\n#include "ps3_port.h"\n'), ('#include <signal.h>\n', ''),
      ('#include <sys/wait.h>\n', ''), ('#ifdef __linux__\n#include <link.h>', '#if 0\n#include <link.h>'),
      ('#ifndef __APPLE__\n#include <ucontext.h>', '#if 0\n#include <ucontext.h>'))
+# Texture decoding without the OpenGL cache around it
+tx = open(P + '/platform/gx/src/gx_texture.cpp', encoding='utf-8').read()
+def between(a, b):
+    if tx.count(a) != 1 or tx.count(b) != 1: sys.exit('gx_texture.cpp: %r or %r' % (a, b))
+    return tx[tx.index(a):tx.index(b)]
+open(P + '/platform/gx/src/gx_texcodec.cpp', 'w', encoding='utf-8').write(
+    '// Made from gx_texture.cpp by tools/patch-port.py\n#include <string.h>\n#include <algorithm>\n#include "gx_internal.h"\nnamespace gx {\n'
+    + between('static inline uint16_t be16(', '// ------------------------------------------------------------------ cache\n')
+    + between('// Memory layout (texture format) an EFB copy of', '// GX sampler state (wrap, filters') + '}\n')
+# Decoded display lists are kept in main memory: 96 MB of them is more than the console has
+edit('platform/gx/src/gx_fifo.cpp', ('size_t(96) << 20', 'size_t(16) << 20'))
 for f in ('platform/os/crash_info.cpp', 'platform/trace/trace.cpp', 'src/port_main.cpp'): os.remove(P + '/' + f)
 # The patched game sources: save data is written in the console's own order already
 fm = out + '/patched/src/System/FlagManager.cpp'

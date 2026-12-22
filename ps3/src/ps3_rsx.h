@@ -1,0 +1,28 @@
+// The screen, the command buffer and graphics memory (ps3_rsx.cpp), without the toolkit's headers, which do not
+// go together with the game's.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+extern uint32_t* gRsxAt;                     // where the next command goes; rsx_room() first
+extern uint32_t gScreenW, gScreenH;
+bool rsx_open();
+void rsx_room();                             // room for 8192 words
+void rsx_submit();                           // lets the RSX start on what is there
+void rsx_finish();                           // waits until it has done everything
+void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h);
+uint32_t rsx_back_buffer();
+void rsx_show();                             // the back buffer, at the next retrace; a new frame begins
+
+// Graphics memory
+void* rsx_alloc(uint32_t bytes, uint32_t* offset);
+void rsx_free(void* p);
+// This frame's part of a buffer that starts over every other frame. reserve() first, once per draw: when there is
+// no room it waits for the RSX and starts over, and the generation changes: what was put there before is gone.
+bool rsx_ring_reserve(uint32_t bytes);
+void* rsx_ring(uint32_t bytes, uint32_t* offset);  // 128-byte aligned
+extern uint32_t gRingGeneration;
+
+static inline void rsx_cmd(uint32_t reg, uint32_t words) { *gRsxAt++ = words << 18 | reg; }
+static inline void rsx_word(uint32_t v) { *gRsxAt++ = v; }
+static inline void rsx_reg(uint32_t reg, uint32_t v) { rsx_cmd(reg, 1); rsx_word(v); }
