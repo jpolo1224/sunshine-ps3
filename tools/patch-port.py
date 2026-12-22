@@ -189,6 +189,11 @@ edit(out + '/patched/src/GC2D/hx_wiper.c',
 \tGXSetTexCoordGen2(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
 '''))
 # Save states need a keyboard: the pause menu does not speak of them
+# An area is shown once its HD textures are there: the game's loop goes on meanwhile, as it does while the area loads
+edit(out + '/patched/src/System/MarDirectorDirect.cpp',
+     ('extern "C" void GXPC_PrepareStage(int stage) __attribute__((weak));', 'extern "C" int GXPC_StageReady(void);\nstatic bool sStageWaits;'),
+     ('\t\tif (GXPC_PrepareStage)\n\t\t\tGXPC_PrepareStage(gpApplication.mCurrArea.getStage());\n', '\t\tsStageWaits = true;\n'),
+     ('\t\tunk260 = true;\n\t}\n', '\t\tunk260 = true;\n\t}\n\tif (sStageWaits) {\n\t\tif (!GXPC_StageReady())\n\t\t\treturn 0;\n\t\tsStageWaits = false;\n\t}\n'))
 edit(out + '/patched/src/GC2D/PauseMenu2.cpp', ('if (!hint.count || !alpha)', 'if (true) /* PS3 */'))
 # The patched game sources: save data is written in the console's own order already
 fm = out + '/patched/src/System/FlagManager.cpp'

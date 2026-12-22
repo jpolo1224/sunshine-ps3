@@ -17,7 +17,7 @@
 #include <vector>
 #include <zlib.h>
 #ifdef __PPU__
-#include <lv2/sysfs.h>
+#include <ppu-lv2.h>
 #include <sys/thread.h>
 #endif
 #include "ps3_packs.h"
@@ -448,9 +448,9 @@ int packs_open(const char* dir) {
     mkdir(s_ready.c_str(), 0777);
     s_keep = true;
 #ifdef __PPU__
-    u32 block = 0;
-    u64 blocks = 0;
-    if (!sysFsGetFreeSize("/dev_hdd0", &block, &blocks) && blocks * block < 400ull << 20) {
+    u64 all = 0, ours = 0;
+    lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
+    if (!p1 && ours < 400ull << 20) {
         s_keep = false;
         port_log("[hd] under 400 MB free: pictures are not kept, and made again each time\n");
     }

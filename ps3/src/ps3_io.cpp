@@ -109,6 +109,23 @@ int GXPC_RequestQuit(void) {
     return 1;
 }
 
+// The system's own bar, for a wait that would otherwise look like a hang. percent below 0: gone again.
+void ps3_progress(const char* text, int percent) {
+    static bool open;
+    static int at;
+    if (percent < 0) {
+        if (open) { msgDialogAbort(); s_settle = 20; }
+        open = false;
+        return;
+    }
+    if (!open) {
+        if (s_asking || msgDialogOpen2(msgType(MSG_DIALOG_MUTE_ON | MSG_DIALOG_SINGLE_PROGRESSBAR | MSG_DIALOG_DISABLE_CANCEL_ON), text, NULL, NULL, NULL)) return;
+        open = true;
+        at = 0;
+    }
+    if (percent > at) { msgDialogProgressBarInc(MSG_PROGRESSBAR_INDEX0, percent - at); at = percent; }
+}
+
 void sms_gx_pump_events(void) {
     if (!s_send) return;
     static padInfo info;

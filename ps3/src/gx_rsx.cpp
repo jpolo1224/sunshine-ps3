@@ -4,7 +4,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <algorithm>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 #include <rsx/nv40.h>
@@ -15,6 +17,7 @@
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_settings_load(void);
+extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
 using namespace gxps3;
 
@@ -257,10 +260,17 @@ static void retire(void* p) { if (p) s_old.emplace_back(p, g_displayFrames); }
 
 // ---- the texture pack's pictures, by their number in it. The original is drawn until one is there, and again when its
 // memory is needed for something else.
-struct Hd { void* data = nullptr; TexView view; uint32_t drawn = 0, bytes = 0, again = 0; uint8_t scale = 0; bool asked = false, useless = false; };
+struct Hd { void* data = nullptr; TexView view; uint32_t drawn = 0, bytes = 0, again = 0, stage = 0; uint8_t scale = 0; bool asked = false, useless = false; };
 static std::vector<Hd> s_hd;
 static bool s_hdOn = true, s_hdFull;
-static uint32_t s_hdCount, s_hdBytes;
+static uint32_t s_hdCount, s_hdBytes, s_hdAsked;
+static uint32_t s_stage = 1;     // goes up when an area begins to load
+static bool s_loading;           // one does
+static uint32_t s_stageAsked, s_stageFrame, s_wantedAt;
+// What an area's files hold, found by the threads that load them
+struct Wanted { int id, n; uint32_t w, h; float shown[11]; };
+static std::vector<Wanted> s_wanted;
+static std::mutex s_wantedLock;
 enum { HD_LEAVES = 24 << 20 };  // of graphics memory, for what the game itself loads
 static void dropHd(Hd& h) {
     retire(h.data);
@@ -272,6 +282,11 @@ static void dropHd(Hd& h) {
 static bool dropHdUnused(uint32_t age) {
     bool any = false;
     for (Hd& h : s_hd) if (h.data && g_displayFrames - h.drawn >= age) { dropHd(h); any = true; }
+    return any;
+}
+static bool dropHdOfOthers() {  // areas that have been left
+    bool any = false;
+    for (Hd& h : s_hd) if (h.data && h.stage != s_stage && g_displayFrames - h.drawn >= 4) { dropHd(h); any = true; }
     return any;
 }
 
@@ -338,7 +353,7 @@ static inline uint32_t spread(uint32_t v) {
 
 // Whether the smaller levels are far from reductions of the ones above them (gx_texture.cpp's mipLevelDiff, from 128 down)
 static bool ownLevels(const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
-    static std::vector<uint8_t> above, now;
+    std::vector<uint8_t> above, now;  // also for the threads that load files
     float sum = 0;
     uint32_t n = 0;
     for (uint32_t l = 0; l < levels; l++) {
@@ -362,7 +377,6 @@ static bool ownLevels(const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, 
         }
         src += texLevelBytes(fmt, lw, lh);
     }
-    above.clear();
     return n && sum / n > 14.0f;
 }
 
@@ -445,6 +459,7 @@ static void bindHd(int unit, Hd& h, uint32_t mode0, uint32_t mode1, uint32_t lev
     const uint32_t mag = (mode0 >> 4) & 1 ? 2 : 1, mf = (mode0 >> 5) & 7, lin = mf >> 2, mip = mf & 3, have = (h.view.format >> 16) & 15;
     uint32_t min = lin ? 2 : 1, minLod = 0, maxLod = 0, bias = 0;
     h.drawn = g_displayFrames;
+    h.stage = s_stage;
     if (have > 1) {
         maxLod = h.scale << 8;
         if (levels > 1 && mip) {
@@ -458,12 +473,11 @@ static void bindHd(int unit, Hd& h, uint32_t mode0, uint32_t mode1, uint32_t lev
     setTexture(unit, h.view, wrap[mode0 & 3] | wrap[(mode0 >> 2) & 3] << 8 | 3 << 16, TEX_ON | minLod << 19 | maxLod << 7 | (lin ? aniso() : 0),
                mag << 24 | min << 16 | CONV | bias);
 }
-// Asks for the picture of a texture that is drawn, with how much of each of the original's levels is not see-through
-static void askHd(Hd& h, int id, const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t hh, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
-    float shown[11];
+// How much of each of the original's levels is not see-through
+static int measure(float shown[11], const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t hh, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
     int n = 0;
-    static std::vector<uint8_t> px;
-    for (uint32_t l = 0; levels > 1 && l < levels; l++) {
+    std::vector<uint8_t> px;
+    for (uint32_t l = 0; levels > 1 && l < std::min(levels, 11u); l++) {
         const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, hh >> l);
         px.resize(size_t(lw) * lh * 4);
         decodeTexture(src, fmt, lw, lh, tlut, tlutFmt, px.data());
@@ -472,21 +486,91 @@ static void askHd(Hd& h, int id, const uint8_t* src, uint32_t fmt, uint32_t w, u
         shown[n++] = float(some) / (lw * lh);
         src += texLevelBytes(fmt, lw, lh);
     }
+    return n;
+}
+static void askHd(Hd& h, int id, uint32_t w, uint32_t hh, const float* shown, int n) {
     h.asked = true;
+    s_hdAsked++;
+    h.stage = s_stage;
     h.scale = 0;
     h.view.size0 = w << 16 | hh;  // the original's size, until it is there
     packs_ask(id, shown, n);
 }
-// Those that have been read, up to 2 MB a frame
+// A TIMG header in a file, as gx_hires.cpp's prefetchTimg reads it
+static void wantTimg(const uint8_t* data, size_t size, size_t off) {
+    if (off > size || size - off < 0x20) return;
+    const uint8_t* t = data + off;
+    auto u16 = [](const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; };
+    auto u32 = [](const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; };
+    const uint32_t fmt = t[0], w = u16(t + 2), h = u16(t + 4), image = u32(t + 0x1C);
+    if (fmt > 14 || !w || !h || w > 1024 || h > 1024) return;
+    const size_t bytes = texLevelBytes(fmt, w, h);
+    if (image < 0x20 || image > size - off || !bytes || bytes > size - off - image) return;
+    const uint8_t* palette = nullptr;
+    uint32_t paletteBytes = 0;
+    if (fmt >= 8 && fmt <= 10) {
+        const uint32_t pal = u32(t + 0x0C);
+        paletteBytes = u16(t + 0x0A) * 2;
+        if (!paletteBytes || pal < 0x20 || pal > size - off || paletteBytes > size - off - pal) return;
+        palette = t + pal;
+    }
+    const bool mipmapped = t[0x14] >= 2 && t[0x17];
+    Wanted wanted;
+    wanted.id = packs_find(t + image, uint32_t(bytes), fmt, w, h, mipmapped, palette, paletteBytes);
+    if (wanted.id < 0) return;
+    wanted.w = w;
+    wanted.h = h;
+    uint32_t levels = 0;
+    size_t left = size - off - image;
+    for (uint32_t most = mipmapped ? std::min(std::max(1u, uint32_t(t[0x18])), 11u) : 1; levels < most; levels++) {
+        const size_t n = texLevelBytes(fmt, std::max(1u, w >> levels), std::max(1u, h >> levels));
+        if (n > left) break;
+        left -= n;
+    }
+    if (levels > 1 && !(w & (w - 1)) && !(h & (h - 1)) && ownLevels(t + image, fmt, w, h, levels, palette, t[9])) return;
+    // the palette may be shorter than the format allows: such a picture is measured when it is drawn
+    wanted.n = palette ? 0 : measure(wanted.shown, t + image, fmt, w, h, levels, nullptr, 0);
+    std::lock_guard<std::mutex> l(s_wantedLock);
+    s_wanted.push_back(wanted);
+}
+static void askWanted() {
+    std::vector<Wanted> now;
+    { std::lock_guard<std::mutex> l(s_wantedLock); now.swap(s_wanted); }
+    if (now.empty()) {  // files are also loaded in menus, and while playing
+        if (s_loading && !s_hdAsked && g_displayFrames - s_wantedAt > 120) s_loading = false;
+        return;
+    }
+    s_wantedAt = g_displayFrames;
+    if (!s_loading) { s_loading = true; s_stage++; s_stageAsked = 0; s_stageFrame = g_displayFrames; }
+    for (const Wanted& w : now) {
+        Hd& h = s_hd[size_t(w.id)];
+        h.stage = s_stage;
+        if (h.data || h.asked || h.useless || !s_hdOn) continue;
+        askHd(h, w.id, w.w, w.h, w.shown, w.n);
+        s_stageAsked++;
+    }
+}
+
+// Those that have been read: 2 MB a frame, or 16 while nobody is playing
+static HdPicture s_held;  // waits for room
+static uint32_t s_heldFor;
 static void takeHd() {
+    askWanted();
     HdPicture p;
-    for (uint32_t bytes = 0; bytes < 2u << 20 && packs_next(&p); packs_done(&p)) {
+    for (uint32_t bytes = 0; bytes < (s_loading ? 16u : 2u) << 20; packs_done(&p)) {
+        if (s_held.data) { p = s_held; s_held.data = nullptr; }
+        else if (packs_next(&p)) s_heldFor = 0;
+        else break;
         Hd& h = s_hd[size_t(p.id)];
         const uint32_t w = h.view.size0 >> 16, hh = h.view.size0 & 0xFFFF;
+        if (p.data && s_hdOn && rsx_left() < p.bytes + HD_LEAVES) {  // what goes is free two frames later
+            if (!s_heldFor && !dropHdOfOthers()) dropHdUnused(300);
+            if (!s_old.empty() && s_heldFor++ < 6) { s_held = p; return; }
+        }
         h.asked = false;
+        s_hdAsked--;
         if (!p.data) { h.useless = true; continue; }
         if (!s_hdOn) continue;
-        if (rsx_left() < p.bytes + HD_LEAVES) dropHdUnused(300);  // there from the next one on
         uint32_t offset;
         void* to = rsx_left() < p.bytes + HD_LEAVES ? nullptr : rsx_alloc(p.bytes, &offset);
         if (!to) {
@@ -584,7 +668,11 @@ static void bindMap(int map, float* outW, float* outH) {
         if (s_hdOn && e.hd >= 0) {
             Hd& hd = s_hd[size_t(e.hd)];
             if (hd.data) { bindHd(map, hd, mode0, mode1, levels); return; }
-            if (!hd.asked && !hd.useless && g_displayFrames >= hd.again) askHd(hd, e.hd, ptr, fmt, w, h, levels, tlut, key.tlutFmt);
+            if (!hd.asked && !hd.useless && g_displayFrames >= hd.again) {
+                float shown[11];
+                const int n = measure(shown, ptr, fmt, w, h, levels, tlut, key.tlutFmt);
+                askHd(hd, e.hd, w, h, shown, n);
+            }
         }
     }
     bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15, e.effect);
@@ -1675,6 +1763,56 @@ int GXPC_InitAuto(float) {
     gx::s_ready = true;
     gx::s_hd.resize(size_t(packs_open("/dev_hdd0/game/SMSPS3001/USRDIR/textures")));
     port_log("[gx] ready, %u KB free, %u KB of graphics memory\n", ps3_free_kb(), rsx_left() >> 10);
+    return 1;
+}
+// A file that has been loaded, before the game changes anything in it; from any thread
+void GXPC_PrefetchResource(const void* ptr, uint32_t size, const char* name) {
+    if (gx::s_hd.empty() || !gx::s_hdOn || !ptr || size < 0x20) return;
+    const uint8_t* d = static_cast<const uint8_t*>(ptr);
+    auto u32 = [](const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; };
+    const bool model = !memcmp(d, "J3D2", 4), particle = !memcmp(d, "JEFFjpa1", 8);
+    if (!model && !particle) {
+        const size_t n = name ? strlen(name) : 0;
+        if (n > 4 && !strcasecmp(name + n - 4, ".bti")) gx::wantTimg(d, size, 0);
+        return;
+    }
+    const uint32_t blocks = u32(d + 0x0C);
+    size_t pos = 0x20;
+    for (uint32_t i = 0; i < blocks && pos <= size && size - pos >= 8; i++) {
+        const uint8_t* b = d + pos;
+        const uint32_t len = u32(b + 4);
+        if (len < 8 || len > size - pos) break;
+        if (!memcmp(b, "TEX1", 4)) {
+            if (particle) gx::wantTimg(b, len, 0x20);
+            else if (len >= 0x14) {
+                const uint32_t count = uint32_t(b[8]) << 8 | b[9], at = u32(b + 0x0C);
+                if (at >= 0x14 && at <= len && count <= (len - at) / 0x20) for (uint32_t j = 0; j < count; j++) gx::wantTimg(b, len, at + size_t(j) * 0x20);
+            }
+        }
+        pos += len;
+    }
+}
+// Asked once a frame when an area has loaded, before it is shown: whether its pictures are there. Once they have been made
+// that takes a moment; the first time, a bar shows how far it is, and after a minute the game goes on without the rest.
+int GXPC_StageReady(void) {
+    using namespace gx;
+    if (s_hd.empty()) return 1;
+    askWanted();
+    if (!s_loading) return 1;
+    const uint32_t frames = g_displayFrames - s_stageFrame;
+    static uint32_t from;
+    static bool waiting;
+    if (!waiting) { waiting = true; from = g_displayFrames; }
+    const uint32_t waited = g_displayFrames - from;
+    if (s_hdAsked && s_hdOn && waited < 3600) {
+        const uint32_t all = std::max(s_stageAsked, s_hdAsked);
+        if (waited > 60) ps3_progress("Preparing the HD textures for this area.\nThis only takes long the first time.", int((all - s_hdAsked) * 100 / all));
+        return 0;
+    }
+    ps3_progress(nullptr, -1);
+    port_log("[hd] area ready: %u pictures asked for, %u not there yet, waited %u of %u frames; %u in all, %u KB, %u KB of graphics memory\n",
+             s_stageAsked, s_hdAsked, waited, frames, s_hdCount, s_hdBytes >> 10, rsx_left() >> 10);
+    s_loading = waiting = false;
     return 1;
 }
 uint32_t GXPC_FrameCount(void) { return gx::g_displayFrames; }
