@@ -1,0 +1,67 @@
+Reason: port: a level's goop is counted until something is seen, as an emulator may leave out the first drawing
+--- a/src/Map/PollutionCount.cpp	2026-12-23 17:17:36
++++ b/src/Map/PollutionCount.cpp	2026-12-23 17:17:36
+@@ -98,6 +98,12 @@
+ 	GXLoadTexObj(&GStack_40, param_4);
+ }
+ 
++#ifdef TARGET_PC
++extern "C" void port_count_wait(int ms);
++extern "C" int port_count_believe;  // ps3/src/gx_rsx.cpp: a count of nothing is taken as it is
++extern "C" void port_log(const char*, ...);
++#endif
++
+ static void initDrawObjGX()
+ {
+ 	Mtx local_34;
+@@ -186,12 +192,50 @@
+ {
+ 	ReInitializeGX();
+ 	initDrawObjGX();
++#ifdef TARGET_PC
++	// A level counts once as it loads, and raises what stands on goop that is
++	// gone. An emulator that builds its shaders on the side leaves out what is
++	// drawn meanwhile, and nothing drawn counts as clean: count until
++	// something is seen, for a second at most.
++	bool first = false;
++	for (u16 i = 0; i < mCounterNum; ++i)
++		first |= *mCounters[i] == (u32)-1;
++	port_count_believe = first;
++	bool goop          = false;
++	for (u16 i = 0; first && i < mCounterNum && !goop; ++i) {
++		const ResTIMG* map = mObjects[i]->mLayer->getPollutionImage();
++		const u8* spots    = (const u8*)map + map->imageDataOffset;
++		for (int k = 0; k < map->width * map->height && !goop; ++k)
++			goop = spots[k] != 0;
++	}
++	for (int tries = 0; goop && tries < 10; ++tries) {
++		bool seen = false;
++		for (u16 i = 0; i < mCounterNum; ++i) {
++			const Vec& at = mObjects[i]->getJoint()->getMin();
++			initCountObjDegree(at.x, at.z);
++			draw(i);
++			u32 n = 0, other;
++			GXReadPixMetric(&other, &other, &other, &other, &n, &other);
++			seen |= n > mPolygonCount[i] * 4;
++		}
++		if (seen) {
++			if (tries)
++				port_log("[goop] seen at try %d\n", tries + 1);
++			break;
++		}
++		port_count_wait(1 << tries);
++	}
++#endif
+ 	for (u16 i = 0; i < mCounterNum; ++i) {
+ 		const Vec& minVec = mObjects[i]->getJoint()->getMin();
+ 		initCountObjDegree(minVec.x, minVec.z);
+ 		draw(i);
+ 		setCallback(i);
+ 	}
++#ifdef TARGET_PC
++	GXFlush();
++	port_count_believe = 0;
++#endif
+ }
+ 
+ void TPollutionCounterObj::registerPollutionObj(TPollutionObj* obj,

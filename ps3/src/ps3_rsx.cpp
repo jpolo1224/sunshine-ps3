@@ -57,7 +57,11 @@ void rsx_count_begin() {
     rsxSetZPixelCountEnable(s_ctx, 1);
     rsxSetClearReport(s_ctx, GCM_ZPASS_PIXEL_CNT);
 }
+// The label can be there before the count is: a count has come when its time has changed.
+static uint64_t s_countTimes[128];
+static volatile gcmReportData* report(uint32_t slot) { return (volatile gcmReportData*)gcmGetReportDataAddress(slot); }
 uint32_t rsx_count_end(uint32_t slot) {
+    s_countTimes[slot & 127] = report(slot)->timer;
     {
         Toolkit t;
         rsxSetReport(s_ctx, GCM_ZPASS_PIXEL_CNT, slot);
@@ -67,7 +71,10 @@ uint32_t rsx_count_end(uint32_t slot) {
 }
 uint32_t rsx_count_get(uint32_t slot, uint32_t when) {
     wait_label(when);
-    return gcmGetReport(GCM_ZPASS_PIXEL_CNT, slot);
+    volatile gcmReportData* r = report(slot);
+    int waits = 0;
+    while (r->timer == s_countTimes[slot & 127] && waits < 2000) { usleep(50); waits++; }
+    return r->value;
 }
 
 const uint8_t* rsx_bring_back(uint32_t from, uint32_t pitch, uint32_t w, uint32_t h) {
