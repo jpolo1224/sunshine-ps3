@@ -2,6 +2,7 @@
 #include "port_settings.h"
 #include "ps3_online.h"
 #include <cstdio>
+#include <cstdlib>
 extern "C" int mpg_role(void);
 extern "C" unsigned mp_players(void);
 
@@ -30,6 +31,7 @@ const char* count_value(int) {
     return t;
 }
 int single(void) { return 1; }
+const char* alone_value(int) { return "Sunshine Only"; }
 int host_set(int) { online_host(); return 1; }
 int join_set(int) { online_join(); return 1; }
 int name_set(int) { online_ask_name(); return 1; }
@@ -47,8 +49,13 @@ const PortSetting kOnline[] = {
     {NULL, PORT_SETTINGS_PAGE_ONLINE, 40, "Close Game", "Ends the game for everyone who joined. You play on alone.", 0, hosting, one, close_value, zero, leave_set},
     {NULL, PORT_SETTINGS_PAGE_ONLINE, 42, "Leave Game", "Back to the title screen and your own saves.", 0, joined, one, stop_value, zero, leave_set},
 };
+const PortSetting kAlone[] = {
+    {NULL, PORT_SETTINGS_PAGE_ONLINE, 10, "Online Play", "Super Mario Eclipse is for one player. Choose Super Mario Sunshine when the game starts to play with friends.", 0, off, single, alone_value, zero, nothing},
+};
 }
 extern "C" const PortSetting* ps3_online_settings(int* count) {
+    const char* mods = getenv("SMS_CODE_MODS");  // Super Mario Eclipse
+    if (mods && *mods == '1') { *count = 1; return kAlone; }
     *count = sizeof kOnline / sizeof kOnline[0];
     return kOnline;
 }

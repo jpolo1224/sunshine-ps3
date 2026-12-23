@@ -27,6 +27,7 @@ grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_
   echo "gx c++ 0 $P/platform/gx/src/gx_texcodec.cpp platform/gx/src/gx_texcodec.cpp"
   for f in Base Geometry Light Pixel Tev Transform; do echo "gd c 0 $D/libs/dolphin/src/gd/GD$f.c gd/GD$f.c"; done
   for f in THPDec THPAudio; do echo "game c 0 $O/patched/libs/dolphin/src/thp/$f.c thp/$f.c"; done
+  for f in port_shims sdk_extras rawdata rawfn_trampolines; do k=game; [ $f = rawfn_trampolines ] && k=game11; echo "$k c++ 0 $P/platform/mods/eclipse/$f.cpp mods/$f.cpp"; done
   echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"
   ls "$R"/ps3/src/*.cpp | while read -r f; do case $f in */ps3_*) k=ps3;; */gx_*) k=gx;; *) k=plat;; esac; echo "$k c++ 0 $f ps3/$(basename "$f")"; done
   echo "ps3 c 0 $R/ps3/compat/ps3compat.c ps3/ps3compat.c"
@@ -37,6 +38,7 @@ if [ "$MODE" != link ]; then
 xargs -d '\n' -I{} echo {} < "$O/files" | while read -r l; do set -- $l; echo "$(stat -c %s "$4") $l"; done | sort -rn | cut -d' ' -f2- | awk -v p="$PART" -v n="$PARTS" '(NR-1)%n==p%n' > "$O/part"
 one() { read -r kind lang pch path name <<< "$1"; n=${name//\//_}
   case $kind in game) F=$GAME; X="-std=gnu++03 -fno-gnu-keywords -fpermissive -fno-threadsafe-statics"; C="-std=gnu99 -fcommon";;
+    game11) F=$GAME; X="-std=gnu++11 -fno-gnu-keywords -fpermissive -fno-threadsafe-statics -fno-access-control";;
     plat) F=$PLAT; X="-std=gnu++17 -include $R/ps3/compat/ps3_mutex.hpp"; C="-std=gnu99";; ps3) F=$PS3; X="-std=gnu++17 -include $R/ps3/compat/ps3_mutex.hpp"; C="-std=gnu11";; gd) F="$GX -fcommon -include $P/platform/gx/src/gd_host_prefix.h"; C="-std=gnu99";; gx) F=$GX; X="-std=gnu++17 -include $R/ps3/compat/ps3_mutex.hpp"; C="-std=gnu99";; esac
   [ "$pch" = 1 ] && F="$F -include $D/include/SMS.pch"
   if [ "$lang" = c ]; then cmd="$CC $C"; else cmd="$CXX $X -x c++"; fi
@@ -47,12 +49,12 @@ echo "== $(grep -c ^OK "$O/result") of $(wc -l < "$O/part") files compile"
 grep ^FAIL "$O/result" | while read -r _ k f; do echo "FAIL $k $f"; grep -m3 -E "error:|Error:" "$O/o/$k-${f//\//_}.err"; done
 # The game's own operator new and delete allocate from its heaps: only game code may use them
 for a in _Znwm:new _Znam:new_array _ZdlPv:delete _ZdaPv:delete_array; do for d in "" .; do echo "$d${a%:*} ${d}__sms_game_${a#*:}"; done; done > "$O/new.txt"
-ls "$O"/o/game-*.o 2>/dev/null | xargs -P "$(nproc)" -I{} "$PS3DEV"/ppu/bin/ppu-objcopy --redefine-syms="$O/new.txt" {}
+ls "$O"/o/game-*.o "$O"/o/game11-*.o 2>/dev/null | xargs -P "$(nproc)" -I{} "$PS3DEV"/ppu/bin/ppu-objcopy --redefine-syms="$O/new.txt" {}
 grep -q ^FAIL "$O/result" && exit 1
 exit 0
 fi
 n=$(ls "$O"/o/*.o | wc -l); echo "== $n objects for $(wc -l < "$O/files") files"
-ls "$O"/o/*.o > "$O/objs"
+{ ls "$O"/o/*.o; ls "$O"/mods/bse_*.o "$O"/mods/moveset_*.o "$O"/mods/eclipse_*.o; } > "$O/objs"
 "$PS3DEV"/ppu/bin/ppu-g++ -mcpu=cell -mhard-float -Wl,--wrap=fopen -Wl,--wrap=rename -Wl,-Map,"$O/sunshine.map" -Wl,--defsym=lbl_80004600=0x80004600 -o "$R/sunshine.elf" @"$O/objs" \
   -L"$PSL1GHT/ppu/lib" -L"$PS3DEV/portlibs/ppu/lib" -lrsx -lgcm_sys -lio -laudio -lnetctl -lnet -lsysmodule -lsysutil -lz -lrt -llv2 -lm > "$O/link.log" 2>&1
 rc=$?

@@ -1,0 +1,243 @@
+Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own waves over it
+--- a/src/MoveBG/MapObjWave.cpp	2026-12-23 18:03:13
++++ b/src/MoveBG/MapObjWave.cpp	2026-12-23 18:03:13
+@@ -426,3 +426,216 @@
+ 
+ 	gpMapObjWave = this;
+ }
++
++#ifdef TARGET_PC
++#include <string.h>
++extern "C" void port_log(const char*, ...);
++
++// Super Mario Eclipse's Peach Beach has a plain blue sheet for a sea. This
++// gives it the two things the game's own seas have: sea.bmd's glitter, two
++// layers of a picture moving over each other and added to what is there, and
++// TMapObjWave's swell around Mario. The picture is the stage's own, of the
++// pool on its hill. The sheet hides what is under it, so it is let down by
++// the height of the swell; what Mario swims in stays where it was.
++static const f32 cSheetDrop = 24.0f;
++
++class TFlatSeaWaves : public JDrama::TViewObj {
++public:
++	// "波" is where the lists of what is drawn when have the waves
++	TFlatSeaWaves(const ResTIMG* image, TMapObjWave* swell)
++	    : JDrama::TViewObj("波")
++	    , mImage(image)
++	    , mSwell(swell)
++	    , mTime(0.0f)
++	{
++	}
++	virtual ~TFlatSeaWaves() { }
++
++	virtual void perform(u32 cue, JDrama::TGraphics*)
++	{
++		if (cue & CUE_MOVE) {
++			mTime += 1.0f / 2400.0f;
++			if (mTime >= 10.0f)
++				mTime -= 10.0f;
++			mSwell->movement();
++		}
++		if (cue & CUE_DRAW) {
++			draw();
++			mSwell->initDraw();
++			mSwell->draw();
++		}
++	}
++
++private:
++	void corner(f32 x, f32 z)
++	{
++		GXPosition3f32(x, 4.0f - cSheetDrop, z);
++		GXTexCoord2f32(0.0005f * x + mTime, 0.0004f * z + mTime);
++		GXTexCoord2f32(0.0006f * x - 0.3f * mTime, 0.0004f * z + mTime);
++	}
++
++	void draw()
++	{
++		GXClearVtxDesc();
++		GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
++		GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
++		GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
++		GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
++		GXSetVtxDesc(GX_VA_TEX0, GX_DIRECT);
++		GXSetVtxDesc(GX_VA_TEX1, GX_DIRECT);
++		GXLoadPosMtxImm(j3dSys.mViewMtx, GX_PNMTX0);
++		GXSetCurrentMtx(GX_PNMTX0);
++
++		GXSetNumChans(0);
++		GXSetNumIndStages(0);
++		GXSetNumTexGens(2);
++		GXSetTexCoordGen2(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0,
++		                  GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
++		GXSetTexCoordGen2(GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX1,
++		                  GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
++		JUTTexture texture(mImage);
++		texture.load(GX_TEXMAP0);
++
++		GXColorS10 white = { 240, 240, 252, 255 };
++		GXSetTevColorS10(GX_TEVREG0, white);
++		GXSetNumTevStages(2);
++		GXSetTevDirect(GX_TEVSTAGE0);
++		GXSetTevDirect(GX_TEVSTAGE1);
++		GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
++		GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP0);
++		GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL);
++		GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO,
++		                GX_CC_C0);
++		GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
++		                GX_TRUE, GX_TEVPREV);
++		GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO,
++		                GX_CA_TEXA);
++		GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
++		                GX_TRUE, GX_TEVPREV);
++		GXSetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD1, GX_TEXMAP0, GX_COLOR_NULL);
++		GXSetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO,
++		                GX_CC_CPREV);
++		GXSetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
++		                GX_TRUE, GX_TEVPREV);
++		GXSetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_TEXA, GX_CA_APREV,
++		                GX_CA_ZERO);
++		GXSetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2,
++		                GX_TRUE, GX_TEVPREV);
++		GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_NOOP);
++		GXSetAlphaCompare(GX_GEQUAL, 220, GX_AOP_OR, GX_LEQUAL, 50);
++		GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
++		GXSetCullMode(GX_CULL_NONE);
++
++		// squares that grow with the distance, so that the picture stays
++		// exact near Mario and the sea reaches the horizon; kept to whole
++		// steps, so that it does not swim as Mario walks
++		f32 cx = 2000.0f * floorf(SMS_GetMarioX() / 2000.0f);
++		f32 cz = 2000.0f * floorf(SMS_GetMarioZ() / 2000.0f);
++		for (int ring = 0; ring < 4; ++ring) {
++			f32 step = 2000.0f * (f32)(1 << (2 * ring));
++			for (int i = -4; i < 4; ++i) {
++				for (int k = -4; k < 4; ++k) {
++					if (ring && i >= -1 && i < 1 && k >= -1 && k < 1)
++						continue; // the ring inside this one
++					f32 x = cx + step * (f32)i, z = cz + step * (f32)k;
++					GXBegin(GX_TRIANGLESTRIP, GX_VTXFMT0, 4);
++					corner(x, z);
++					corner(x, z + step);
++					corner(x + step, z);
++					corner(x + step, z + step);
++					GXEnd();
++				}
++			}
++		}
++	}
++
++	const ResTIMG* mImage;
++	TMapObjWave* mSwell;
++	f32 mTime;
++};
++
++// The swell's picture: the same one from its second size on. The first is
++// empty, for the glitter to be gone near Mario
++static ResTIMG* swellImage(const ResTIMG* image)
++{
++	static ResTIMG near;
++	memcpy(&near, image, sizeof near);
++	near.width /= 2;
++	near.height /= 2;
++	near.mipmapCount -= 1;
++	near.imageDataOffset = (u32)image + image->imageDataOffset
++	                       + image->width * image->height / 2 - (u32)&near;
++	return &near;
++}
++
++static TMapObjWave* makeSwell(const ResTIMG* image)
++{
++	TMapObjWave* wave = new TMapObjWave("flat sea swell");
++	wave->mAreaSize   = 5200.0f;
++	wave->mGridSize   = 200.0f;
++	wave->mHalfSize   = wave->mAreaSize / 2.0f;
++	wave->mInvHalfSize     = 1.0f / wave->mHalfSize;
++	wave->mDivideNum       = wave->mAreaSize / wave->mGridSize;
++	wave->mTexture         = swellImage(image);
++	wave->mTexScrollSpeed  = 0.0015f;
++	wave->mTexScale0       = 0.0012f;
++	wave->mTexScale1       = 0.0015f;
++	wave->mHeightFadeDepth = 400.0f;
++	wave->mAlphaFadeDepth  = 150.0f;
++	wave->mWaveFreqX       = 0.02f;
++	wave->mWaveFreqZ       = 0.03f;
++	wave->mWaveHeightX = wave->mWaveHeightMaxX = 12.0f;
++	wave->mWaveHeightZ = wave->mWaveHeightMaxZ = 10.0f;
++	return wave;
++}
++
++static u32 seaWord(const u8* p)
++{
++	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
++}
++
++JDrama::TViewObj* port_flat_sea_waves()
++{
++	u8* sheet
++	    = (u8*)JKRGetResource("/scene/mapObj/woodblocklarge.bmd");
++	const u8* map = (const u8*)JKRGetResource("/scene/map/map/map.bmd");
++	if (!sheet || !map || JKRGetResource("/scene/map/map/sea.bmd"))
++		return nullptr;
++	u32 size  = seaWord(sheet + 8);
++	bool flat = false;
++	for (u32 i = 0; i + 8 < size && size < 0x100000 && !flat; ++i)
++		flat = memcmp(sheet + i, "blue sea", 8) == 0;
++	if (!flat)
++		return nullptr;
++	const u8* at = map + 0x20;
++	for (u32 n = seaWord(map + 12); n && n < 32; --n, at += seaWord(at + 4)) {
++		if (memcmp(at, "TEX1", 4) != 0)
++			continue;
++		const u8* names = at + seaWord(at + 16);
++		for (int i = 0; i < (at[8] << 8 | at[9]); ++i) {
++			const u8* e = names + 4 + i * 4;
++			if (strcmp((const char*)names + (e[2] << 8 | e[3]), "B_ENKEIwave"))
++				continue;
++			const ResTIMG* image
++			    = (const ResTIMG*)(at + seaWord(at + 12) + i * 32);
++			if (image->format != GX_TF_I4 || image->mipmapCount < 3)
++				return nullptr;
++			u8* v = sheet + 0x20;
++			for (u32 k = seaWord(sheet + 12); k && memcmp(v, "VTX1", 4); --k)
++				v += seaWord(v + 4);
++			int moved = 0;
++			if (memcmp(v, "VTX1", 4) == 0) {
++				f32* pos = (f32*)(v + seaWord(v + 12));
++				for (int k = 0; k < 6; ++k)
++					if (fabsf(pos[k * 3 + 1]) < 2.0f) {
++						pos[k * 3 + 1] -= cSheetDrop;
++						++moved;
++					}
++			}
++			port_log("[sea] waves over the flat sea, %d corners let down\n", moved);
++			return new TFlatSeaWaves(image, makeSwell(image));
++		}
++	}
++	return nullptr;
++}
++#endif
+--- a/src/System/MarDirectorSetupObjects.cpp	2026-12-23 18:03:13
++++ b/src/System/MarDirectorSetupObjects.cpp	2026-12-23 18:03:13
+@@ -18,6 +18,9 @@
+ #include <System/RenderModeObj.hpp>
+ #include <System/SnapTimeObj.hpp>
+ #include <System/PerformList.hpp>
++#ifdef TARGET_PC
++JDrama::TViewObj* port_flat_sea_waves(); // MapObjWave.cpp
++#endif
+ #include <System/FlagManager.hpp>
+ #include <System/Application.hpp>
+ #include <System/StageUtil.hpp>
+@@ -430,6 +433,10 @@
+ 	JDrama::TViewObjPtrListT<JDrama::TViewObj>* perfEventGroup
+ 	    = new JDrama::TViewObjPtrListT<JDrama::TViewObj>("PERF Event Group");
+ 	root->getChildren().push_back(perfEventGroup);
++#ifdef TARGET_PC
++	if (JDrama::TViewObj* sea = port_flat_sea_waves())
++		root->getChildren().push_back(sea);
++#endif
+ 	JDrama::TFrmGXSet* drawInit = new JDrama::TFrmGXSet(unkC0);
+ 
+ 	JDrama::TViewObjPtrListT<JDrama::TViewObj>* drawBufferGroup
