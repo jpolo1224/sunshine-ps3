@@ -5,7 +5,6 @@
 #include <stddef.h>
 #include <sys/thread.h>
 #include <sys/mutex.h>
-#include <sys/sem.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,13 +14,13 @@ typedef struct { /* see ps3_locks.h */
 	volatile uint32_t word;
 	int type;
 	volatile uint32_t made, owner, depth;
-	sys_sem_t id;
+	uint32_t id; /* a semaphore */
 } pthread_mutex_t;
 typedef struct { int type; } pthread_mutexattr_t;
 typedef struct ps3_pthread *pthread_t;
 typedef struct { int detached; size_t stack; } pthread_attr_t;
 
-typedef struct { volatile uint32_t ready, waiting; sys_sem_t id; } pthread_cond_t;
+typedef struct { volatile uint32_t ready, waiting; uint32_t id; /* a semaphore */ } pthread_cond_t;
 #define PTHREAD_COND_INITIALIZER { 0, 0, 0 }
 struct timespec;
 #include <sched.h>
