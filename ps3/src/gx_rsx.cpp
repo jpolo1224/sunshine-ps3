@@ -1247,14 +1247,12 @@ void flushBatch() {
         }
     };
     useFp(fp, num);
-    if (depthWithoutAlpha()) {
-        state(NV40TCL_DEPTH_WRITE_ENABLE, 0);
-        draw();
+    draw();
+    if (depthWithoutAlpha()) {  // the colours wrote their depth too, or a wall would show its own far side through itself
         useFp(s_flatFp, num);
         state(NV40TCL_COLOR_MASK, 0);
-        state(NV40TCL_DEPTH_WRITE_ENABLE, 1);
+        draw();
     }
-    draw();
     if (s_counting && s_class == PRIM_TRIS && !s_widened) s_countedTriangles += uint32_t((s_index.size + s_arenaIndices) / 3);
     s_frameDraws++;
     s_frameVertices += s_count + s_arenaVertices;
