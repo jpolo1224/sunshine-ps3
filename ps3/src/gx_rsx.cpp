@@ -665,7 +665,8 @@ static void bindMap(int map, float* outW, float* outH) {
     }
     if (!s_hd.empty()) {
         // one whose levels are pictures of their own stays the game's: the pack has only its first
-        if (changed) e.hd = e.effect ? -1 : packs_find(ptr, texLevelBytes(fmt, w, h), fmt, w, h, levels > 1, tlut, tlutBytes);
+        // nor the maps of where goop is: the game draws each from the one before, and reads them
+        if (changed) e.hd = e.effect || s_maps.count(ptr) ? -1 : packs_find(ptr, texLevelBytes(fmt, w, h), fmt, w, h, levels > 1, tlut, tlutBytes);
         if (s_hdOn && e.hd >= 0) {
             Hd& hd = s_hd[size_t(e.hd)];
             if (hd.data) { bindHd(map, hd, mode0, mode1, levels); return; }
