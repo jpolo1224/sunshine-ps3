@@ -217,3 +217,6 @@ import glob
 for p in glob.glob(P + '/' + M + 'game/*.cpp'):
     t = open(p, encoding='utf-8').read()
     open(p, 'w', encoding='utf-8').write(t.replace('getenv("SMS_MULTIPLAYER_DEBUG")', '((const char*)0)'))
+# Back to the title from a page of the settings (joining or leaving a game): the page went on over the next stage
+game('src/System/Application.cpp', ('\n\t\tSMSRumbleMgr->reset();\n\t\tif (mGamePads[0]->isSomethingPushed() != 0) {\n',
+     '\n\t\textern void SettingsMenuClose();\n\t\tSettingsMenuClose();\n\t\tSMSRumbleMgr->reset();\n\t\tif (mGamePads[0]->isSomethingPushed() != 0) {\n', 1))
