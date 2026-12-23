@@ -1,0 +1,76 @@
+Reason: a test: what Bianco Hills does with the hill that rises
+--- a/src/Map/MapEventSink.cpp	2026-12-23 17:01:00
++++ b/src/Map/MapEventSink.cpp	2026-12-23 17:01:00
+@@ -26,8 +26,26 @@
+ // After the mtx-calc names: retail's .rodata has setUpTrans's zero and one
+ // literals between them and this unit's own strings (c-r35).
+ #include <Map/MapCollisionEntry.hpp>
++#include <JSystem/J3D/J3DGraphBase/J3DShape.hpp>
+ 
+ u32 TMapEventSink::mCleanedDegree = 10;
++
++#ifdef TARGET_PC
++extern "C" void port_log(const char*, ...);
++static void sinkLog(TMapEventSink* e, const char* when)
++{
++	for (int i = 0; i < e->mBuildingNum; ++i) {
++		TJointObj* b = e->getBuilding(i);
++		u32 shown    = 0;
++		for (int k = 0; k < b->getShapeNum(); ++k)
++			if (!b->getShape(k)->checkFlag(1))
++				++shown;
++		port_log("[hill] %s: state %d, part %d joint %d flags %x, %d of %d shapes shown, y %.0f, risen %d, rising %d\n", when, e->unk18, i,
++		         b->getJoint()->getJntNo(), b->mFlags, shown, b->getShapeNum(), b->getJoint()->getTransformInfo().mTranslate.y,
++		         e->mIsBuildingRecovered[i], e->mRaisingBuildingIdx);
++	}
++}
++#endif
+ 
+ TJointObj* TMapEventSink::getBuilding(int i) const
+ {
+@@ -90,6 +108,9 @@
+ 	else
+ 		MSMainProc::setBossLivesFlag(false);
+ 	TMapEvent::finishControl();
++#ifdef TARGET_PC
++	sinkLog(this, "finished rising");
++#endif
+ }
+ 
+ void TMapEventSink::rising()
+@@ -135,6 +156,9 @@
+ 
+ void TMapEventSink::startControl()
+ {
++#ifdef TARGET_PC
++	sinkLog(this, "starts to rise");
++#endif
+ 	unk18 = 2;
+ 	unk2C = getBuilding(mRaisingBuildingIdx);
+ 	unk2C->alive();
+@@ -204,6 +228,9 @@
+ 	} else if (SMSGetMarDirector()->getCurrentMap() == 2) {
+ 		mCleanedDegree = 30;
+ 	}
++#ifdef TARGET_PC
++	sinkLog(this, "loaded");
++#endif
+ }
+ 
+ TMapEventSink::TMapEventSink(const char* name)
+@@ -401,6 +428,15 @@
+ 
+ bool TMapEventSinkBianco::watch()
+ {
++#ifdef TARGET_PC
++	static u32 sTicks;
++	if (sTicks++ % 600 == 0) {
++		port_log("[hill] plant %p type %x live flags %x at %.0f %.0f %.0f, Mario at %.0f %.0f %.0f\n", mGateKeeper, mGateKeeper->mActorType,
++		         mGateKeeper->mLiveFlag, mGateKeeper->mPosition.x, mGateKeeper->mPosition.y, mGateKeeper->mPosition.z, gpMarioPos->x,
++		         gpMarioPos->y, gpMarioPos->z);
++		sinkLog(this, "watching");
++	}
++#endif
+ 	if (!mIsBuildingRecovered[0]
+ 	    && mGateKeeper->checkLiveFlag(LIVE_FLAG_DEAD)) {
+ 		mRaisingBuildingIdx = 0;
