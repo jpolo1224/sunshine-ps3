@@ -2,6 +2,7 @@
 // means, when a cached texture is stale, how batches are put together) follow sms-pc-port's OpenGL renderer
 // (MIT, platform/gx/src/gx_render.cpp and gx_texture.cpp); the programs come from gx_tev.cpp.
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -804,9 +805,33 @@ bool arenaUpload(const uint8_t* verts, uint32_t n, uint32_t stride, const uint32
     s_arenaUsed += need;
     return true;
 }
-void appendArena(PrimClass cls, uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t*) {
+// TEST ONLY: everything one frame draws from kept geometry, to compare with the disc
+static FILE* s_dump;
+static void dumpFrame() {
+    static const char* const ask = "/dev_hdd0/game/SMSPS3001/USRDIR/dump.txt";
+    if (s_dump) { fclose(s_dump); s_dump = nullptr; port_log("[dump] written\n"); return; }
+    if (g_displayFrames % 60 || access(ask, 0)) return;
+    remove(ask);
+    s_dump = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/dump.bin", "wb");
+    port_log("[dump] %s\n", s_dump ? "writing the next frame" : "could not be opened");
+}
+static void dumpRun(uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t* verts) {
+    const uint8_t* const kept = s_arena + (uint32_t(ref.baseVertex) - s_arenaOffset);
+    const uint8_t* const idx = s_arena + ((uint32_t(ref.iOff) & ~1u) - s_arenaOffset);
+    const uint32_t wide = uint32_t(ref.iOff) & 1, raw = n >= 4000 ? 24000 : 0;
+    const uint32_t h[12] = {0x44554D50, fmt, stride, n, nidx, wide, uint32_t(uintptr_t(g.arrayBase[0])), g.arrayStride[0], raw,
+                            uint32_t(memcmp(kept, verts, size_t(n) * stride) != 0), g.bp[BP_GENMODE], g.bp[BP_ZMODE]};
+    fwrite(h, 1, sizeof h, s_dump);
+    fwrite(&g.xfMem[(g.xfReg[XFR_MATIDX_A] & 63) * 4], 1, 48, s_dump);
+    fwrite(&g.xfReg[XFR_PROJ], 1, 28, s_dump);
+    fwrite(verts, 1, size_t(n) * stride, s_dump);
+    fwrite(idx, 1, size_t(nidx) * (wide ? 4 : 2), s_dump);
+    if (raw) fwrite(g.arrayBase[0], 1, raw, s_dump);
+}
+void appendArena(PrimClass cls, uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t* verts) {
     joinBatch(cls, fmt, stride);
     if (!s_ready || !n || !nidx) return;
+    if (s_dump) dumpRun(fmt, stride, ref, n, nidx, verts);
     if (s_segments.empty() && s_index.size) s_segments.push_back(Segment{false, 0, uint32_t(s_index.size), 0, 0});
     s_segments.push_back(Segment{true, 0, nidx, uint32_t(ref.baseVertex), uint32_t(ref.iOff)});
     s_arenaVertices += n;
@@ -1597,6 +1622,7 @@ static void show(int x, int y, int w, int h) {
 }
 
 static void countFrame() {
+    dumpFrame();
     static uint32_t draws, vertices, copies;
     draws += s_frameDraws;
     vertices += s_frameVertices;
