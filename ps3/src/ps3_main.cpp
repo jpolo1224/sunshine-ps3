@@ -1,4 +1,4 @@
-// Entry point on PS3: the log, the disc image's place, and the thread the game runs on.
+// Entry point on PS3: the log, where things are kept, and the thread the game runs on.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +8,7 @@
 #include <sys/memory.h>
 #include <sys/stat.h>
 #include <sysutil/sysutil.h>
+#include "ps3_import.h"
 #include "ps3_port.h"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -53,6 +54,10 @@ void* ps3_game_memory(size_t size) {
 }
 
 static void* run_game(void*) {
+    char disc[256];
+    if (!import_files(disc, sizeof disc)) return NULL;
+    port_log("[ps3] disc image %s\n", disc);
+    setenv("SMS_DISC_IMAGE", disc, 1);
     static char name[] = "sunshine";
     static char* argv[] = {name, NULL};
     port_init(1, argv);
@@ -66,17 +71,6 @@ int main(int, char**) {
     freopen(USRDIR "/log.txt", "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 1024);
     port_log("[ps3] Sunshine for PS3, %u KB free\n", ps3_free_kb());
-    static const char* const names[] = {"sunshine.iso", "GMSE01.iso", "sunshine.gcm", "GMSE01.gcm", "sunshine.ciso", "GMSE01.ciso"};
-    char path[256] = "";
-    for (const char* n : names) {
-        struct stat st;
-        snprintf(path, sizeof path, USRDIR "/%s", n);
-        if (stat(path, &st) == 0) break;
-        path[0] = 0;
-    }
-    if (!path[0]) { port_log("[ps3] no disc image: put yours at " USRDIR "/sunshine.iso\n"); return 1; }
-    port_log("[ps3] disc image %s\n", path);
-    setenv("SMS_DISC_IMAGE", path, 1);
     setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
     setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);
     setenv("SMS_SETTINGS_SAVE", USRDIR "/menu.txt", 1);

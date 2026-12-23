@@ -9,3 +9,5 @@ out/
 .DS_Store
 disc/
 *.rvz
+tools/install.sh
+tools/crash.sh

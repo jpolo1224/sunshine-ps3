@@ -44,18 +44,6 @@ int pthread_mutex_destroy(pthread_mutex_t *m) {
 	return 0;
 }
 
-/* Who takes locks on the thread being watched, for the log */
-uint32_t ps3_lock_watch, ps3_lock_count;
-struct ps3_lock_caller ps3_lock_callers[64];
-static void lock_note(uint32_t self, void *from) {
-	if (self != ps3_lock_watch) return;
-	uint32_t at = (uint32_t)(uintptr_t)from, i = (at >> 2) * 2654435761u >> 26, n = 0;
-	ps3_lock_count++;
-	while (ps3_lock_callers[i].from != at && ps3_lock_callers[i].from && ++n < 64) i = (i + 1) & 63;
-	if (n < 64) { ps3_lock_callers[i].from = at; ps3_lock_callers[i].count++; }
-}
-uint32_t ps3_lock_self(void) { return LOCK_SELF; }
-
 static int take(pthread_mutex_t *m, uint32_t self) {
 	uint32_t none = 0;
 	if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) { m->depth++; return 1; }
@@ -78,7 +66,6 @@ static void let_go(pthread_mutex_t *m) {
 }
 int pthread_mutex_lock(pthread_mutex_t *m) {
 	const uint32_t self = LOCK_SELF;
-	lock_note(self, __builtin_return_address(0));
 	if (!take(m, self)) lock_slow(m, self);
 	return 0;
 }

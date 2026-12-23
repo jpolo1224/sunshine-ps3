@@ -36,7 +36,6 @@ typedef struct { int unused; } pthread_condattr_t;
 #define PTHREAD_CREATE_DETACHED 1
 #define PTHREAD_MUTEX_DEFAULT PTHREAD_MUTEX_NORMAL
 #define PTHREAD_MUTEX_INITIALIZER { 0, PTHREAD_MUTEX_RECURSIVE, 0, 0, 0, 0 }
-#include "ps3_lock_count.h"
 
 int pthread_mutexattr_init(pthread_mutexattr_t *a);
 int pthread_mutexattr_settype(pthread_mutexattr_t *a, int type);

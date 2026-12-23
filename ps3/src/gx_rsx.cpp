@@ -13,13 +13,11 @@
 #include "gx_internal.h"
 #include "gx_tev.h"
 #include "gx_text.h"
-#include "ps3_lock_count.h"
 #include "ps3_packs.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_settings_load(void);
-extern "C" double port_idle_seconds(void), ps3_away_seconds(void);
 extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
 using namespace gxps3;
@@ -245,7 +243,7 @@ static TexView s_white;
 
 // The maps of where goop is. The game makes each from the one before, so a single draw that is left out, as emulators do
 // while they compile a shader, would empty it for good: until one has come back whole, the game's own is drawn with.
-struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; uint32_t tries; };
+struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; };
 static std::unordered_map<const void*, Map> s_maps;
 static bool notYetWhole(const void* p) { auto it = s_maps.find(p); return it != s_maps.end() && !it->second.whole; }
 
@@ -1190,11 +1188,8 @@ static bool depthWithoutAlpha() {
 }
 
 static uint32_t s_countedTriangles;
-static uint64_t s_sending;
-struct Sending { uint64_t from = rsx_ticks(), waited = gWaitedRsx; ~Sending() { s_sending += rsx_ticks() - from - (gWaitedRsx - waited); } };
 void flushBatch() {
     if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
-    const Sending timed;
     if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
     const uint32_t vbytes = uint32_t(s_data.size), ibytes = uint32_t(s_index.size * 4);
     if (!rsx_ring_reserve(((vbytes + 127) & ~127u) + ((ibytes + 127) & ~127u) + 32768)) {
@@ -1392,22 +1387,18 @@ static void putBack(const Arriving& a) {
     const uint32_t bytes = uint32_t(a.w * a.h);
     if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); return; }  // the game has put something there itself
     if (!it->second.whole) {
-        uint32_t had = 0, has = 0, sum = 0;
+        uint32_t had = 0, has = 0;
         for (int y = 0; y < a.h; y++) {
             const uint8_t* n = a.from + y * a.pitch;
             const uint8_t* d = a.dest + (y >> 2) * 4 * a.w + (y & 3) * 8;
             for (int x = 0; x < a.w; x++) {
                 const int was = d[(x >> 3) * 32 + (x & 7)];
-                sum += n[x] != 0;
                 if (was < 100) continue;
                 had++;
                 has += n[x] + 40 >= was;
             }
         }
-        const uint32_t t = ++it->second.tries;
         it->second.whole = has * 10 >= had * 9;
-        if (it->second.whole || t <= 3 || t % 300 == 0)
-            port_log("[goop] map of %dx%d, try %u: %u of %u came back, %u not empty%s\n", a.w, a.h, t, has, had, sum, it->second.whole ? ", good" : "");
         if (!it->second.whole) return;
     }
     const bool first = last.size() != bytes;
@@ -1601,41 +1592,12 @@ static void countFrame() {
     vertices += s_frameVertices;
     copies += s_frameCopies;
     s_frameDraws = s_frameVertices = s_frameCopies = 0;
-    if (g_displayFrames > 5 && g_displayFrames % 300) return;
-    const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 300 ? 295 : 300) : 1;
+    if (g_displayFrames > 5 && g_displayFrames % 3600) return;
+    const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 3600 ? 3595 : 3600) : 1;
     port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
              g_displayFrames, draws / n, vertices / n, copies / n, unsigned(s_vps.size()), unsigned(s_fps.size()),
              unsigned(s_textures.size()), s_uploads, s_dropped, s_hdCount, s_hdBytes >> 10, ps3_free_kb(), rsx_left() >> 10);
     draws = vertices = copies = 0;
-}
-
-// Where a second that ran slow went: the game, sending what it draws, and waiting for the RSX or the screen
-static void countTime() {
-    static uint64_t from, sent, rsx, screen;
-    static uint32_t draws, frames, told;
-    static double idle, away;
-    draws += s_frameDraws;
-    if (++frames < 60) return;
-    const uint64_t now = rsx_ticks();
-    const float ms = 1.0f / (79800.0f * frames), all = (now - from) * ms, s = (s_sending - sent) * ms, r = (gWaitedRsx - rsx) * ms, v = (gWaitedScreen - screen) * ms;
-    const double idleNow = port_idle_seconds(), awayNow = ps3_away_seconds();
-    const float o = float(awayNow - away) * 1000 / frames;
-    const float w = float(idleNow - idle) * 1000 / frames;
-    if (from && all < 200 && (all > 17.2f || ++told >= 10)) {
-        port_log("[time] %s %.1f ms a frame: game %.1f, others' turns %.1f, idle %.1f, sending %.1f, RSX %.1f, screen %.1f; %u draws\n", all > 17.2f ? "SLOW" : "fine", all, all - s - r - v - std::max(o, w), o, w, s, r, v, draws / frames);
-        ps3_lock_caller* c = ps3_lock_callers;
-        std::sort(c, c + 64, [](const ps3_lock_caller& a, const ps3_lock_caller& b) { return a.count > b.count; });
-        port_log("[time] %u locks a frame: %x %u, %x %u, %x %u, %x %u\n", ps3_lock_count / frames, c[0].from, c[0].count / frames, c[1].from, c[1].count / frames,
-                 c[2].from, c[2].count / frames, c[3].from, c[3].count / frames);
-        told = 0;
-    }
-    memset(ps3_lock_callers, 0, sizeof ps3_lock_callers);
-    ps3_lock_count = 0;
-    ps3_lock_watch = ps3_lock_self();
-    idle = idleNow;
-    away = awayNow;
-    from = now; sent = s_sending; rsx = gWaitedRsx; screen = gWaitedScreen;
-    draws = frames = 0;
 }
 
 void executeCopy(uint32_t ctrl) {
@@ -1667,7 +1629,6 @@ void executeCopy(uint32_t ctrl) {
     g_displayFrames++;
     freeOld(false);
     if (!s_hd.empty()) takeHd();
-    countTime();
     countFrame();
     if (g_displayFrames == 3) ps3_settings_load();
 }
@@ -1829,7 +1790,7 @@ void GXPC_SetNativeCopy(const void* dest, int w, int h) {
         if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
         else ++it;
     }
-    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false, 0};
+    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false};
 }
 int GXPC_InitAuto(float) {
     if (gx::s_ready) return 1;

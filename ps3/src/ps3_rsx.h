@@ -12,13 +12,6 @@ void rsx_submit();                           // lets the RSX start on what is th
 void rsx_finish();                           // waits until it has done everything
 void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h, uint32_t samples = 0);
 uint32_t rsx_back_buffer();
-// Time: ticks of the processor's clock, 79.8 of them a microsecond, and those spent waiting for the RSX and the screen
-#ifdef __PPC__
-static inline uint64_t rsx_ticks() { return __builtin_ppc_get_timebase(); }
-#else
-static inline uint64_t rsx_ticks() { return 0; }
-#endif
-extern uint64_t gWaitedRsx, gWaitedScreen;
 void rsx_show();                             // the back buffer, at the next retrace; a new frame begins
 
 // Pixels that pass the depth test between begin and end, kept in one of 2048 slots; end says when it can be asked for

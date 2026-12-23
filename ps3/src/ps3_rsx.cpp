@@ -48,11 +48,8 @@ static uint32_t put_label() {
 }
 static void wait_label(uint32_t v) {
     volatile uint32_t* label = (volatile uint32_t*)gcmGetLabelAddress(LABEL);
-    const uint64_t from = rsx_ticks();
     while ((int32_t)(*label - v) < 0) usleep(50);
-    gWaitedRsx += rsx_ticks() - from;
 }
-uint64_t gWaitedRsx, gWaitedScreen;
 void rsx_finish() { wait_label(put_label()); }
 
 void rsx_count_begin() {
@@ -139,6 +136,7 @@ void rsx_free(void* p) {
 }
 
 bool rsx_open() {
+    if (s_host) return true;
     void* host = memalign(1 << 20, HOST_BYTES);
     if (!host) return false;
     s_host = (uint8_t*)host;
@@ -158,7 +156,9 @@ bool rsx_open() {
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     for (int i = 0; i < 2; i++) {
         s_ring[i] = (uint8_t*)rsx_alloc(RING_BYTES, &s_ringOffset[i]);
-        if (!rsx_alloc(gScreenW * 4 * ((gScreenH + 63) & ~63), &s_colour[i]) || !s_ring[i]) return false;
+        void* picture = rsx_alloc(gScreenW * 4 * ((gScreenH + 63) & ~63), &s_colour[i]);
+        if (!picture || !s_ring[i]) return false;
+        memset(picture, 0, gScreenW * 4 * gScreenH);
         gcmSetDisplayBuffer(i, s_colour[i], gScreenW * 4, gScreenW, gScreenH);
     }
     sysUtilRegisterCallback(0, on_event, NULL);
@@ -190,9 +190,7 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
 uint32_t rsx_back_buffer() { return s_colour[s_back]; }
 
 void rsx_show() {
-    const uint64_t from = rsx_ticks();
     if (s_flipPending) while (gcmGetFlipStatus()) usleep(100);
-    gWaitedScreen += rsx_ticks() - from;
     gcmResetFlipStatus();
     s_frameLabel[s_back] = put_label();
     {

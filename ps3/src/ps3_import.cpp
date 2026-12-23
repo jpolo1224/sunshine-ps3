@@ -1,0 +1,166 @@
+// The player's own files: the disc image, and HD texture packs, found on a USB drive and copied to the console.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <dirent.h>
+#include <malloc.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/process.h>
+#include <ppu-lv2.h>
+#include <sysutil/msg.h>
+#include <sysutil/sysutil.h>
+#include "ps3_disc.h"
+#include "ps3_import.h"
+#include "ps3_rsx.h"
+extern "C" void port_log(const char* fmt, ...);
+extern "C" void ps3_progress(const char* text, int percent);
+
+namespace {
+#define USRDIR "/dev_hdd0/game/SMSPS3001/USRDIR"
+struct File { std::string path; uint64_t size; };
+
+bool ends(const std::string& s, const char* with) {
+    const size_t n = strlen(with);
+    return s.size() > n && !strcasecmp(s.c_str() + s.size() - n, with);
+}
+std::vector<File> files(const std::string& dir) {
+    std::vector<File> out;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return out;
+    std::vector<std::string> names;
+    while (dirent* e = readdir(d)) if (e->d_name[0] != '.') names.push_back(e->d_name);
+    closedir(d);
+    std::sort(names.begin(), names.end());
+    for (const std::string& n : names) {
+        struct stat st;
+        const std::string p = dir + "/" + n;
+        if (!stat(p.c_str(), &st) && !S_ISDIR(st.st_mode)) out.push_back({p, uint64_t(st.st_size)});
+    }
+    return out;
+}
+// The folder named sunshine on each drive, and for a disc image the drive itself
+std::vector<File> usb(bool top) {
+    std::vector<File> out;
+    for (int i = 0; i < 8; i++) {
+        char drive[32];
+        snprintf(drive, sizeof drive, "/dev_usb%03d", i);
+        DIR* d = opendir(drive);
+        if (!d) continue;
+        std::vector<std::string> dirs;
+        if (top) dirs.push_back(drive);
+        while (dirent* e = readdir(d)) if (!strcasecmp(e->d_name, "sunshine")) dirs.push_back(std::string(drive) + "/" + e->d_name);
+        closedir(d);
+        for (const std::string& p : dirs) { const std::vector<File> f = files(p); out.insert(out.end(), f.begin(), f.end()); }
+    }
+    return out;
+}
+// The best there is among them: a good one if any, else what is wrong with the one that comes closest
+DiscKind find(const std::vector<File>& from, File* disc) {
+    DiscKind best = DISC_NONE;
+    for (const File& f : from) {
+        if (f.size < 64 << 20 || ends(f.path, ".part")) continue;
+        const DiscKind k = disc_kind(f.path.c_str());
+        if (k == DISC_GOOD) { *disc = f; return k; }
+        if (k != DISC_NONE) best = k;
+    }
+    return best;
+}
+
+bool screen() { static const bool on = rsx_open(); return on; }
+volatile int s_answer;
+void answered(msgButton b, void*) { s_answer = b == MSG_DIALOG_BTN_YES ? 1 : 2; }
+bool ask(const char* text, bool question) {
+    if (!screen()) return false;
+    s_answer = 0;
+    if (msgDialogOpen2(msgType(MSG_DIALOG_NORMAL | (question ? MSG_DIALOG_BTN_TYPE_YESNO : MSG_DIALOG_BTN_TYPE_OK)), text, answered, NULL, NULL)) return false;
+    while (!s_answer) rsx_show();
+    for (int i = 0; i < 20; i++) rsx_show();  // it fades
+    return s_answer == 1;
+}
+uint64_t room() {
+    u64 all = 0, ours = 0;
+    lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
+    return p1 ? 0 : ours;
+}
+bool copy(const File& from, const std::string& to, const char* text) {
+    if (!screen()) return false;
+    char say[256];
+    if (room() < from.size + (64ull << 20)) {
+        snprintf(say, sizeof say, "There is not enough free space on the console. This needs %u MB.", unsigned((from.size >> 20) + 64));
+        ask(say, false);
+        return false;
+    }
+    enum { PIECE = 1 << 20 };
+    const std::string part = to + ".part";
+    char* piece = (char*)memalign(128, PIECE);
+    FILE *in = fopen(from.path.c_str(), "rb"), *out = fopen(part.c_str(), "wb");
+    uint64_t done = 0;
+    bool ok = piece && in && out;
+    if (in) setvbuf(in, NULL, _IONBF, 0);
+    if (out) setvbuf(out, NULL, _IONBF, 0);
+    while (ok && done < from.size) {
+        const size_t n = size_t(std::min<uint64_t>(PIECE, from.size - done));
+        ok = fread(piece, 1, n, in) == n && fwrite(piece, 1, n, out) == n;
+        done += n;
+        ps3_progress(text, int(done * 100 / from.size));
+        rsx_show();
+    }
+    if (in) fclose(in);
+    if (out && fclose(out)) ok = false;
+    free(piece);
+    ps3_progress(NULL, -1);
+    for (int i = 0; i < 20; i++) rsx_show();
+    struct stat st;
+    ok = ok && !stat(part.c_str(), &st) && uint64_t(st.st_size) == from.size && !rename(part.c_str(), to.c_str());
+    port_log("[import] %u MB %s\n", unsigned(from.size >> 20), ok ? "copied" : "could not be copied");
+    if (!ok) { remove(part.c_str()); ask("The file could not be copied. Check the USB drive and try again.", false); }
+    return ok;
+}
+
+// Packs are asked about once each
+void packs() {
+    const char* const list = USRDIR "/textures/asked.txt";
+    std::vector<File> all = usb(false);
+    std::string asked;
+    if (FILE* f = fopen(list, "rb")) { char b[2048]; asked.assign(b, fread(b, 1, sizeof b, f)); fclose(f); }
+    for (const File& f : all) {
+        if (!ends(f.path, ".zip")) continue;
+        const std::string name = f.path.substr(f.path.rfind('/') + 1), to = USRDIR "/textures/" + name;
+        char line[320], say[480];
+        struct stat st;
+        snprintf(line, sizeof line, "%s %llu\n", name.c_str(), (unsigned long long)f.size);
+        if (!stat(to.c_str(), &st) || asked.find(line) != std::string::npos) continue;
+        snprintf(say, sizeof say, "HD textures found on the USB drive:\n%.100s (%u MB)\n\nCopy them to the console?", name.c_str(), unsigned(f.size >> 20));
+        mkdir(USRDIR "/textures", 0777);
+        const bool yes = ask(say, true);
+        if (yes) copy(f, to, "Copying the HD textures. Leave the USB drive plugged in.");
+        else if (FILE* o = fopen(list, "ab")) { fputs(line, o); fclose(o); }
+    }
+}
+}  // namespace
+
+bool import_files(char* disc, size_t size) {
+    File f;
+    remove(USRDIR "/sunshine.iso.part");  // of a copy that was cut short
+    while (find(files(USRDIR), &f) != DISC_GOOD) {
+        const DiscKind k = find(usb(true), &f);
+        if (k == DISC_GOOD) {
+            port_log("[import] a disc image on USB\n");
+            copy(f, ends(f.path, ".ciso") ? USRDIR "/sunshine.ciso" : USRDIR "/sunshine.iso", "Copying your disc image to the console. This is only done once.\nLeave the USB drive plugged in.");
+            if (find(files(USRDIR), &f) == DISC_GOOD) break;
+        }
+        port_log("[import] no disc image (%d)\n", int(k));
+        const char* const why = k == DISC_PACKED ? "This disc image is compressed. Convert it to ISO with Dolphin on a computer first.\n\nLook again?"
+                              : k == DISC_OTHER ? "This is another version of Super Mario Sunshine. The game needs the US version, GMSE01.\n\nLook again?"
+                              : "No disc image was found.\n\nCopy your own Super Mario Sunshine disc image (US version, .iso) to a USB drive and plug it in.\n\nLook again?";
+        if (!ask(why, true)) return false;
+    }
+    packs();
+    snprintf(disc, size, "%s", f.path.c_str());
+    return true;
+}
