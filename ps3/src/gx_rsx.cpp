@@ -18,6 +18,7 @@
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_settings_load(void);
+extern "C" void port_irq_check(void);  // lets events and more important threads in
 extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
 using namespace gxps3;
@@ -1579,7 +1580,7 @@ static void show(int x, int y, int w, int h) {
     present(how);
     showTexts(pw);
     s_counting = false;
-    rsx_show();
+    rsx_show(port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
     putArrived();
     rsx_room();
     fixedState();

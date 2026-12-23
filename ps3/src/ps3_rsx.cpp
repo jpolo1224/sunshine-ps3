@@ -46,9 +46,9 @@ static uint32_t put_label() {
     rsxFlushBuffer(s_ctx);
     return s_label;
 }
-static void wait_label(uint32_t v) {
+static void wait_label(uint32_t v, void (*meanwhile)() = nullptr) {
     volatile uint32_t* label = (volatile uint32_t*)gcmGetLabelAddress(LABEL);
-    while ((int32_t)(*label - v) < 0) usleep(50);
+    while ((int32_t)(*label - v) < 0) { if (meanwhile) meanwhile(); usleep(50); }
 }
 void rsx_finish() { wait_label(put_label()); }
 
@@ -189,8 +189,9 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
 }
 uint32_t rsx_back_buffer() { return s_colour[s_back]; }
 
-void rsx_show() {
-    if (s_flipPending) while (gcmGetFlipStatus()) usleep(100);
+// `meanwhile` runs again and again while this waits for the screen: most of a frame when there is little to draw
+void rsx_show(void (*meanwhile)()) {
+    if (s_flipPending) while (gcmGetFlipStatus()) { if (meanwhile) meanwhile(); usleep(100); }
     gcmResetFlipStatus();
     s_frameLabel[s_back] = put_label();
     {
@@ -201,7 +202,7 @@ void rsx_show() {
     }
     s_flipPending = true;
     s_back ^= 1;
-    if (s_frameLabel[s_back]) wait_label(s_frameLabel[s_back]);  // the RSX may still read what this half of the ring holds
+    if (s_frameLabel[s_back]) wait_label(s_frameLabel[s_back], meanwhile);  // the RSX may still read what this half of the ring holds
     s_ringUsed = s_backUsed = 0;
     gRingGeneration++;
     sysUtilCheckCallback();

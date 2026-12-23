@@ -12,7 +12,7 @@ void rsx_submit();                           // lets the RSX start on what is th
 void rsx_finish();                           // waits until it has done everything
 void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthPitch, uint32_t w, uint32_t h, uint32_t samples = 0);
 uint32_t rsx_back_buffer();
-void rsx_show();                             // the back buffer, at the next retrace; a new frame begins
+void rsx_show(void (*meanwhile)() = nullptr);  // the back buffer, at the next retrace; a new frame begins
 
 // Pixels that pass the depth test between begin and end, kept in one of 2048 slots; end says when it can be asked for
 void rsx_count_begin();
