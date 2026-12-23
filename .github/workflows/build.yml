@@ -96,7 +96,7 @@ jobs:
           test -f sunshine.elf
           mkdir -p pkgfiles/USRDIR
           cp art/ICON0.PNG art/PIC1.PNG pkgfiles/
-          { cat LICENSE THIRD_PARTY.md; echo; cat ext/sms-pc-port/platform/gx/src/third_party/Inter-LICENSE.txt; } > pkgfiles/USRDIR/licenses.txt
+          { cat LICENSE THIRD_PARTY.md; echo; cat COPYING.GPL-3.0; echo; cat ext/sms-pc-port/platform/gx/src/third_party/Inter-LICENSE.txt; } > pkgfiles/USRDIR/licenses.txt
           # nothing from the disc may ever ship
           if find pkgfiles -iname '*.iso' -o -iname '*.gcm' -o -iname '*.ciso' -o -iname '*.rvz' -o -iname '*.szs' -o -iname '*.dol' | grep .; then echo 'disc data in the package'; exit 1; fi
           make -f game.mk sunshine.pkg 2>&1 | tee -a build.log

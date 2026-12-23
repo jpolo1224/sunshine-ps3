@@ -11,6 +11,7 @@ This is [sms-pc-port](https://github.com/chasem-dev/sms-pc-port), the PC version
 - **The whole game, natively.** Not an emulator: the game itself, compiled for the PS3.
 - **60 or 30 FPS,** whichever you like.
 - **Online co-op.** Host a game for up to eight players and share an invite code. Everyone plays in the same world, on the host's save.
+- **Super Mario Eclipse, built in.** Add a disc image of the big fan-made adventure next to Sunshine's and choose which one to play each time you start.
 - **HD.** 720p output, anti-aliasing, FXAA, texture filtering and widescreen.
 - **HD texture packs.** The game converts them to the PS3's own texture format as you play, and keeps the result.
 - **Copy files from USB.** Your disc image and texture packs are found on a USB drive. No file manager or FTP needed.
@@ -25,10 +26,22 @@ This is [sms-pc-port](https://github.com/chasem-dev/sms-pc-port), the PC version
 ## Installation
 
 1. Install `sunshine.pkg` like any other package.
-2. Copy your disc image to a USB drive, either directly on it or in a folder named `sunshine`. The file name doesn't matter.
+2. Copy your disc image to a USB drive formatted as **FAT32** (a PS3 can't read NTFS or exFAT drives by itself), either directly on it or in a folder named `sunshine`. The file name doesn't matter.
 3. Plug the drive in and start the game. It finds the image and copies it to the console, so you only need the drive once.
 
 You can also copy the image yourself to `dev_hdd0/game/SMSPS3001/USRDIR/`.
+
+## Super Mario Eclipse
+
+[Super Mario Eclipse](https://gamebanana.com/mods/536309) is a fan-made adventure with new places, moves and Shines. Its code is part of this port, and its levels come from your own disc image. This is optional: without one, the port is simply Super Mario Sunshine.
+
+1. Make the Super Mario Eclipse **1.1.0** disc image by applying the patch from that page to your own Super Mario Sunshine image, US version.
+2. Put it on the USB drive in the same way as Sunshine's. The file name doesn't matter, and it takes another 1.5 GB on the console.
+3. Start the game and choose which one to play. With both images on the console, it asks each time.
+
+- The world starts out dark and gets brighter as you find Shines. If you prefer it bright, set **Darkness** to **Vanilla** in Eclipse's settings, on its file select screen.
+- Its saves are kept apart from Sunshine's.
+- Eclipse is for one player, so online play is for Sunshine.
 
 ## Playing online
 
@@ -87,6 +100,7 @@ Every push is built by GitHub Actions, and the finished package is attached to t
 This port exists because of the people whose work it's built on:
 
 - **[sms-pc-port](https://github.com/chasem-dev/sms-pc-port)** by chasem-dev and contributors: the PC version and its online play. If you enjoy this, thank them first.
+- **[Super Mario Eclipse](https://github.com/JoshuaMKW/Super-Mario-Eclipse)** by JoshuaMK and the Eclipse team, with Better Sunshine Engine and Better Sunshine Moveset.
 - **[The Super Mario Sunshine decompilation](https://github.com/doldecomp/sms)** by the doldecomp contributors.
 - **[PSL1GHT and ps3toolchain](https://github.com/ps3dev)** by the PS3 homebrew community.
 - **[Inter](https://rsms.me/inter)** by Rasmus Andersson and contributors: the font of the names online.
@@ -95,6 +109,6 @@ PS3 port by [jpolo1224](https://github.com/jpolo1224).
 
 ## Licenses
 
-The code of this port is licensed under [MIT](LICENSE), the same license as sms-pc-port. Every other project keeps its own license, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+The code of this port is licensed under [MIT](LICENSE), the same license as sms-pc-port. Every other project keeps its own license, listed in [THIRD_PARTY.md](THIRD_PARTY.md). Because it contains Super Mario Eclipse's code, the finished package is under the [GPL, version 3](COPYING.GPL-3.0).
 
 This is a free fan project. It is not affiliated with or endorsed by Nintendo or Sony.
