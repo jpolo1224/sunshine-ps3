@@ -23,7 +23,7 @@ const unsigned PORT = 24002;
 volatile int s_state, s_wants;
 volatile bool s_stop;       // hosting was given up while the way in was still being looked for
 Router s_router;
-char s_code[16], s_home[16], s_note[96], s_name[24];
+char s_code[16], s_home[16], s_note[96], s_ready[96], s_name[24];
 uint32_t s_to;
 unsigned s_toPort;
 
@@ -62,15 +62,18 @@ void* open_thread(void*) {
              second ? ", behind a second router" : "");
     if (!outside && !address_private(s_router.outside)) outside = s_router.outside;
     if (outside) invite_make(s_code, outside, opened ? s_router.opened : PORT);
-    if (!outside) snprintf(s_note, sizeof s_note, "Only friends on your own network can join: the internet did not answer.");
-    else if (opened && !second) snprintf(s_note, sizeof s_note, "Friends join your game with this code. Everything is ready.");
-    else if (second) snprintf(s_note, sizeof s_note, "Forward UDP port %u on your internet provider's router so friends can join.", s_router.opened);
-    else snprintf(s_note, sizeof s_note, "Forward UDP port %u on your router to %u.%u.%u.%u so friends can join.", PORT, self >> 24, self >> 16 & 255, self >> 8 & 255, self & 255);
+    if (!outside) snprintf(s_ready, sizeof s_ready, "Only friends on your own network can join: the internet did not answer.");
+    else if (opened && !second) snprintf(s_ready, sizeof s_ready, "Friends join your game with this code. Everything is ready.");
+    else if (second) snprintf(s_ready, sizeof s_ready, "Forward UDP port %u on your internet provider's router so friends can join.", s_router.opened);
+    else snprintf(s_ready, sizeof s_ready, "Forward UDP port %u on your router to %u.%u.%u.%u so friends can join.", PORT, self >> 24, self >> 16 & 255, self >> 8 & 255, self & 255);
     if (s_stop) {
         router_close(&s_router);
         s_state = ONLINE_OFF;
         return NULL;
     }
+    // the way in only needs a word when the player has to do something
+    if (opened && !second && outside) snprintf(s_note, sizeof s_note, "Ready. Close this menu to open your game to friends.");
+    else snprintf(s_note, sizeof s_note, "%s", s_ready);
     s_wants = ONLINE_HOST;
     s_state = ONLINE_OPEN;
     return NULL;
@@ -226,6 +229,7 @@ void online_begin(void) {
     setenv("SMS_MULTIPLAYER_ADDRESS", to, 1);
     setenv("SMS_MULTIPLAYER_NAME", s_name, 1);
     setenv("SMS_MULTIPLAYER_VERSIONS", "drift", 1);  // PCs too, whatever their build, when they speak the same protocol
+    if (host) snprintf(s_note, sizeof s_note, "%s", s_ready);
     s_wants = ONLINE_NOTHING;
     port_log("[online] %s\n", host ? "hosting" : "joining");
 }

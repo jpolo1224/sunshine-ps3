@@ -22,6 +22,9 @@ extern "C" void mpg_end(void)
 extern "C" int mpg_had_slot(void) { return g.role == MPG_ROLE_CLIENT && g.hadSlot; }
 '''))
 edit(M + 'net/mp_net.cpp',
+     # the console's clock: this toolkit's C++ one may count whole seconds only
+     ('\tstatic const Clock::time_point start = Clock::now();\n\treturn (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();\n',
+      '\ttimespec t;\n\tclock_gettime(CLOCK_MONOTONIC, &t);\n\treturn (uint32_t)((uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000);\n'),
      ('std::random_device{}()', 'ps3_seed()'), ('std::random_device seed;', 'auto seed = ps3_seed;'),
      ('#include <random>\n', '#include <random>\nextern "C" int ps3_random(void* buf, size_t size);\nstatic uint32_t ps3_seed() { uint32_t v = 0; ps3_random(&v, 4); return v; }\n'),
      # an address is not shown on the screen, nor written to the log
@@ -32,6 +35,9 @@ edit(M + 'net/mp_net.cpp',
 			         s.hostAddr.text().c_str()''', '''"No game answered. Check the code with the host, and that their game is still open. "
 			         "On the same network, use the Same Network Code."'''),
      ('"Connecting to " + s->hostAddr.text() + "..."', '"Connecting to the host..."'))
+# The console's network has no IPv6, and asking for a socket of it is an error that ends the game
+edit(M + 'net/mp_socket.cpp', ('loopbackOnly ? MP_BAD_SOCKET : socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);', 'MP_BAD_SOCKET;'),
+     ('const int family = ((const sockaddr*)to.storage)->sa_family;', 'const int family = AF_INET;'))
 # Numbers go over the network in a PC's order
 O = '''// PS3: numbers are sent in a PC's order
 static void ps3_turn(void* p, int k) { u8* b = (u8*)p; for (int i = 0; i < k / 2; i++) { u8 t = b[i]; b[i] = b[k - 1 - i]; b[k - 1 - i] = t; } }
