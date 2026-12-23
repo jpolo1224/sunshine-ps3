@@ -12,6 +12,7 @@
 #include <rsx/nv40.h>
 #include "gx_internal.h"
 #include "gx_tev.h"
+#include "gx_text.h"
 #include "ps3_packs.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
@@ -1269,6 +1270,29 @@ static void clearRect(int x, int y, int w, int h, uint32_t colour, uint32_t dept
     rsx_reg(NV40TCL_CLEAR_BUFFERS, mask);
 }
 
+// The texture's rectangle (u, v, uw, vh) over one of the current target
+static void quad(FpEntry& fp, const float (*num)[4], int tx, int ty, int tw, int th, int targetW, int targetH, float u, float v0, float uw, float vh) {
+    useVp(s_blitVp);
+    useFp(fp, num);
+    float v[4][4];
+    for (int i = 0; i < 4; i++) {
+        const float a = i == 1 || i == 2, b = i >= 2;
+        const float corner[4] = {float(tx + a * tw) * 2.0f / targetW - 1.0f, float(ty + b * th) * 2.0f / targetH - 1.0f, u + a * uw, v0 + b * vh};
+        memcpy(v[i], corner, 16);
+    }
+    uint32_t at;
+    memcpy(rsx_ring(sizeof v, &at), v, sizeof v);
+    for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), i == VA_POS || i == VA_TEX0 ? 16 << 8 | 2 << 4 | 2 : 2);
+    state(NV40TCL_VTXBUF_ADDRESS(VA_POS), 0);
+    state(NV40TCL_VTXBUF_ADDRESS(VA_TEX0), 8);
+    s_layout = ~0u;
+    state(BASE_OFFSET, at);
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    rsx_reg(NV40TCL_BEGIN_END, 8);
+    rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
+    rsx_reg(NV40TCL_BEGIN_END, 0);
+}
+
 // Draws the EFB's rectangle (x, y, w, h), in its pixels, over one of the current target
 static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w, float h, int tx, int ty, int tw, int th, int targetW, int targetH, const float (*num)[4] = nullptr, bool whole = false) {
     static const float none[FC_COUNT][4] = {};
@@ -1290,26 +1314,7 @@ static void blit(FpEntry& fp, bool depth, bool smooth, float x, float y, float w
     setTexture(0, n ? makeView(depth ? s_multiZeta : s_multi, F_LINEAR, 1, s_pixW * 2, s_pixH * downOf(n), EFB_PITCH * 2)
                     : makeView(depth ? s_zeta : s_efb, F_LINEAR, 1, s_pixW, s_pixH, EFB_PITCH), PLAIN_WRAP, TEX_ON,
                (smooth ? 2 << 24 | 2 << 16 : 1 << 24 | 1 << 16) | CONV);
-    useVp(s_blitVp);
-    useFp(fp, num ? num : none);
-    float v[4][4];
-    for (int i = 0; i < 4; i++) {
-        const float a = i == 1 || i == 2, b = i >= 2;
-        const float corner[4] = {float(tx + a * tw) * 2.0f / targetW - 1.0f, float(ty + b * th) * 2.0f / targetH - 1.0f,
-                                 (x + a * w) / s_pixW, (y + b * h) / s_pixH};
-        memcpy(v[i], corner, 16);
-    }
-    uint32_t at;
-    memcpy(rsx_ring(sizeof v, &at), v, sizeof v);
-    for (int i = 0; i < 16; i++) state(NV40TCL_VTXFMT(i), i == VA_POS || i == VA_TEX0 ? 16 << 8 | 2 << 4 | 2 : 2);
-    state(NV40TCL_VTXBUF_ADDRESS(VA_POS), 0);
-    state(NV40TCL_VTXBUF_ADDRESS(VA_TEX0), 8);
-    s_layout = ~0u;
-    state(BASE_OFFSET, at);
-    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
-    rsx_reg(NV40TCL_BEGIN_END, 8);
-    rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
-    rsx_reg(NV40TCL_BEGIN_END, 0);
+    quad(fp, num ? num : none, tx, ty, tw, th, targetW, targetH, x / s_pixW, y / s_pixH, w / s_pixW, h / s_pixH);
 }
 
 static FpEntry& copyFp(uint32_t mode) {
@@ -1514,6 +1519,38 @@ static void fixedState() {
     state(NV40TCL_FRONT_FACE, 0x900);  // clockwise
 }
 
+// Online play's names and news, over the finished picture. Nothing is kept for them in a game played alone.
+static void showTexts(int pw) {
+    static struct { void* data; uint32_t offset; int w, h; } kept[TEXTS];
+    static const float none[FC_COUNT][4] = {};
+    TextPicture* const t = textPictures(gScreenW, gScreenH, pw);
+    for (int i = 0; i < TEXTS; i++) {
+        auto& k = kept[i];
+        const TextPicture& p = t[i];
+        if (!p.w) { if (k.data) { retire(k.data); k = {}; } continue; }
+        if (p.changed || !k.data) {
+            const uint32_t pitch = uint32_t(p.w * 4 + 63) & ~63u;
+            retire(k.data);  // the last frame may still be drawing it
+            k = {};
+            if (!(k.data = rsx_alloc(pitch * p.h, &k.offset))) continue;
+            k.w = p.w; k.h = p.h;
+            for (int y = 0; y < p.h; y++) memcpy(static_cast<uint8_t*>(k.data) + y * pitch, &p.argb[size_t(y) * p.w], size_t(p.w) * 4);
+        }
+        const int x0 = std::max(0, p.x), y0 = std::max(0, p.y), x1 = std::min(int(gScreenW), p.x + k.w), y1 = std::min(int(gScreenH), p.y + k.h);
+        if (x1 <= x0 || y1 <= y0) continue;
+        rsx_room();
+        rsx_ring_reserve(32768);
+        rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);
+        state(NV40TCL_BLEND_ENABLE, 1);
+        state(NV40TCL_BLEND_FUNC_SRC, 1 << 16 | 0x302);
+        state(NV40TCL_BLEND_FUNC_SRC + 4, 0x303 << 16 | 0x303);
+        state(NV40TCL_BLEND_EQUATION, 0x8006 << 16 | 0x8006);
+        scissor(x0, y0, x1 - x0, y1 - y0);
+        setTexture(0, makeView(k.offset, F_LINEAR, 1, k.w, k.h, uint32_t(k.w * 4 + 63) & ~63u), PLAIN_WRAP, TEX_ON, 1 << 24 | 1 << 16 | CONV);
+        quad(copyFp(6), none, x0, y0, x1 - x0, y1 - y0, gScreenW, gScreenH, float(x0 - p.x) / k.w, float(y0 - p.y) / k.h, float(x1 - x0) / k.w, float(y1 - y0) / k.h);
+    }
+}
+
 static void show(int x, int y, int w, int h) {
     int pw = std::min(int(gScreenH * 4 / 3 * s_wide + 0.5f), int(gScreenW));  // its shape, in the middle
     if (gScreenH < 700 || s_post.aspect == 1 || int(gScreenW) - pw < 4) pw = gScreenW;
@@ -1544,6 +1581,7 @@ static void show(int x, int y, int w, int h) {
     // the first frames use every program, so that an emulator has compiled them by the time a setting is changed
     if (g_displayFrames < 3) for (uint32_t i = 0; i < 8; i++) if (i != how) present(i);
     present(how);
+    showTexts(pw);
     s_counting = false;
     rsx_show();
     putArrived();

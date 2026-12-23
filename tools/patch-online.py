@@ -100,6 +100,10 @@ void onlineOver(const char* why)
 	s_role = MPG_ROLE_OFF;
 	s_readyDir = nullptr;
 	port_coop_online(0);
+	GXPC_ExtOverlayLabels(nullptr, 0);
+	overlay(OVERLAY_NOTICE, "");
+	overlay(OVERLAY_STATUS, "");
+	s_notice[0] = 0;
 	online_end(why);
 }
 
@@ -163,6 +167,8 @@ void frame()
 edit(M + 'game/mp_game.cpp', ('\t\t\textern void ps3_leave();\n\t\t\tps3_leave();\n', '\t\t\ts_leftWhy[0] = 0;\n\t\t\tonline_taken();\n\t\t\tps3_to_title();\n'),
      ('extern "C" void ps3_card_guest(int on);\n', 'extern "C" void ps3_card_guest(int on);\nextern "C" void ps3_to_title(void);\nextern "C" int mpg_hosting(void);\n'))
 edit(M + 'sync/mp_controller.cpp', ('extern "C" int mpg_had_slot(void)', 'extern "C" int mpg_hosting(void) { return mp_link() == MP_LINK_CONNECTED; }\nextern "C" int mpg_had_slot(void)'))
+# Luigi's green only where Mario is red: not in his hair and on his shoes, as Wario's yellow already does
+edit(M + 'mp_recolour.h', ('if (r > 80 && r > g * 2 && r > b * 2) {', 'if (marioRed(r, g, b)) {'))
 # Split screen is for one console alone
 edit('platform/pad/pad.cpp', ('extern "C" int port_coop_enabled(void) { return g_coop; }\n', '''extern "C" int port_coop_enabled(void) { return g_coop; }
 extern "C" void port_coop_leave(void);
