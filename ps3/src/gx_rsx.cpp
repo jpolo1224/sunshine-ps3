@@ -19,7 +19,7 @@
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_settings_load(void);
-extern "C" double port_idle_seconds(void);
+extern "C" double port_idle_seconds(void), ps3_away_seconds(void);
 extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
 using namespace gxps3;
@@ -1613,15 +1613,16 @@ static void countFrame() {
 static void countTime() {
     static uint64_t from, sent, rsx, screen;
     static uint32_t draws, frames, told;
-    static double idle;
+    static double idle, away;
     draws += s_frameDraws;
     if (++frames < 60) return;
     const uint64_t now = rsx_ticks();
     const float ms = 1.0f / (79800.0f * frames), all = (now - from) * ms, s = (s_sending - sent) * ms, r = (gWaitedRsx - rsx) * ms, v = (gWaitedScreen - screen) * ms;
-    const double idleNow = port_idle_seconds();
+    const double idleNow = port_idle_seconds(), awayNow = ps3_away_seconds();
+    const float o = float(awayNow - away) * 1000 / frames;
     const float w = float(idleNow - idle) * 1000 / frames;
     if (from && all < 200 && (all > 17.2f || ++told >= 10)) {
-        port_log("[time] %s %.1f ms a frame: game %.1f, its waits %.1f, sending %.1f, RSX %.1f, screen %.1f; %u draws\n", all > 17.2f ? "SLOW" : "fine", all, all - s - r - v - w, w, s, r, v, draws / frames);
+        port_log("[time] %s %.1f ms a frame: game %.1f, others' turns %.1f, idle %.1f, sending %.1f, RSX %.1f, screen %.1f; %u draws\n", all > 17.2f ? "SLOW" : "fine", all, all - s - r - v - std::max(o, w), o, w, s, r, v, draws / frames);
         ps3_lock_caller* c = ps3_lock_callers;
         std::sort(c, c + 64, [](const ps3_lock_caller& a, const ps3_lock_caller& b) { return a.count > b.count; });
         port_log("[time] %u locks a frame: %x %u, %x %u, %x %u, %x %u\n", ps3_lock_count / frames, c[0].from, c[0].count / frames, c[1].from, c[1].count / frames,
@@ -1632,6 +1633,7 @@ static void countTime() {
     ps3_lock_count = 0;
     ps3_lock_watch = ps3_lock_self();
     idle = idleNow;
+    away = awayNow;
     from = now; sent = s_sending; rsx = gWaitedRsx; screen = gWaitedScreen;
     draws = frames = 0;
 }

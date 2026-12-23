@@ -42,6 +42,10 @@ edit('platform/os/os_core.cpp', ('localtime_r(&now, &lt);\n', ''), ('struct tm l
      ('(s64)now + lt.tm_gmtoff - 946684800LL', '(s64)now - 946684800LL'))
 # Threads: lv2 gives every thread its own stack, already below 4 GiB
 edit('platform/os/os_thread.cpp', ('#if UINTPTR_MAX > 0xFFFFFFFFu', '#if 0 /* PS3 */', 3),
+     # how long the game's thread is away while others have their turn, for the log
+     ('void switch_to(OSThread* self, OSThread* next, bool exiting)\n{\n', 'double mono_seconds();\nOSThread* g_away_watch;\ndouble g_away_seconds;\nvoid switch_to(OSThread* self, OSThread* next, bool exiting)\n{\n\tconst double away_from = self && self == g_away_watch ? mono_seconds() : 0;\n'),
+     ('\tg_irq_enabled = hs->irq_enabled;\n}\n', '\tg_irq_enabled = hs->irq_enabled;\n\tif (away_from != 0)\n\t\tg_away_seconds += mono_seconds() - away_from;\n}\n'),
+     ('extern "C" double port_idle_seconds(void) { return g_idle_seconds; }', 'extern "C" double port_idle_seconds(void) { return g_idle_seconds; }\nextern "C" double ps3_away_seconds(void) { g_away_watch = g_cur; return g_away_seconds; }'),
      ('__builtin_ia32_pause();\n', '__builtin_ia32_pause();\n#elif defined(__PPU__)\n\t__asm__ __volatile__("or 27,27,27");\n'))
 # Start-up: memory from the system wherever it is, no crash handler, no window system
 cut('platform/port_runtime.cpp', "// Symbolise the backtrace's frames in the executable", '// Emulated MEM1: the game', '''void port_crash_thread_init() {}

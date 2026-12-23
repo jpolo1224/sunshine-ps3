@@ -205,3 +205,15 @@ edit('platform/card/card.cpp', ('bool g_loaded;\n', 'bool g_loaded, g_guest;\n')
 
 extern "C" void CARDInit(void) {}
 '''))
+# Which player this is gets asked for every object and every player, thousands of times a frame: kept in a number of its
+# own, without the connection's locks
+edit(M + 'net/mp_net.cpp', ('Session* g_session;\n', 'Session* g_session;\nstd::atomic<int> g_slotNow{-1}; // PS3: g_session->localSlot\n'),
+     ('\t\ts.localSlot = slot;\n', '\t\ts.localSlot = slot;\n\t\tg_slotNow   = slot;\n'),
+     ('\ts->running = true;\n\t{\n\t\tstd::lock_guard<std::mutex> g(g_sessionLock);\n\t\tg_session = s;\n', '\ts->running = true;\n\t{\n\t\tstd::lock_guard<std::mutex> g(g_sessionLock);\n\t\tg_session = s;\n\t\tg_slotNow = s->localSlot;\n'),
+     ('\tif (s->thread.joinable())\n\t\ts->thread.join();\n', '\tif (s->thread.joinable())\n\t\ts->thread.join();\n\tg_slotNow = -1;\n'),
+     ('\treturn withSession([](Session& s) { return s.localSlot; }, -1);\n', '\treturn g_slotNow;\n'))
+# The PC's debug switch, looked up by name in the middle of those loops: never on here
+import glob
+for p in glob.glob(P + '/' + M + 'game/*.cpp'):
+    t = open(p, encoding='utf-8').read()
+    open(p, 'w', encoding='utf-8').write(t.replace('getenv("SMS_MULTIPLAYER_DEBUG")', '((const char*)0)'))
