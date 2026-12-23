@@ -10,4 +10,4 @@ get() { [ -d "$E/$1/.git" ] && return; git init -q "$E/$1"
 pin() { sed -n "s/.*\"$1|\([^|]*\)|\([0-9a-f]*\).*/\1 \2/p" "$P/cmake/eclipse.cmake"; }
 get eclipse $(pin eclipse) & get bse $(pin bse) compiler & get moveset $(pin moveset) & get shi $(pin shi) & wait
 for n in eclipse bse moveset shi; do echo "$n $(git -C "$E/$n" rev-parse --short HEAD) $(du -sm "$E/$n" | cut -f1) MB"; done
-python3 "$P/platform/mods/eclipse/fixup_sources.py" "$E/eclipse" "$E/bse" "$E/shi" "$E/moveset"
+python3 "$R/tools/eclipse-fixup.py" "$P" "$E/eclipse" "$E/bse" "$E/shi" "$E/moveset"

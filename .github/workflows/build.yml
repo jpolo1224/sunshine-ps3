@@ -47,8 +47,30 @@ jobs:
           path: objs.tar
           retention-days: 2
           compression-level: 1
+  mods:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: (apt-get update -qq && apt-get install -y -qq python3 git make patch clang) 2>&1 | tail -2
+      - name: Sources
+        run: bash tools/sources.sh && bash tools/eclipse-sources.sh "$PWD"
+      - name: Compile
+        shell: bash
+        run: |
+          rc=0; bash tools/eclipse-build.sh "$PWD" || rc=$?
+          tar cf mods.tar -C build/mods .
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mods
+          path: mods.tar
+          retention-days: 2
+          compression-level: 1
   link:
-    needs: compile
+    needs: [compile, mods]
     if: always()
     runs-on: ubuntu-latest
     container: hldtux/ps3dev:latest
@@ -62,10 +84,14 @@ jobs:
         with:
           pattern: objs-*
           path: objs
+      - uses: actions/download-artifact@v4
+        with:
+          name: mods
+          path: mods
       - name: Link
         shell: bash
         run: |
-          mkdir -p build/o; for t in objs/*/objs.tar; do tar xf $t -C build/o; done
+          mkdir -p build/o build/mods; tar xf mods/mods.tar -C build/mods; for t in objs/*/objs.tar; do tar xf $t -C build/o; done
           bash tools/build.sh "$PWD" link 2>&1 | tee build.log
           test -f sunshine.elf
           mkdir -p pkgfiles/USRDIR
