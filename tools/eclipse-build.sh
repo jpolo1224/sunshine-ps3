@@ -2,7 +2,7 @@
 # eclipse-build.sh <root>: compiles the mods with clang, which they are written for, for the PS3 (the PC port's platform/mods/eclipse/lib/CMakeLists.txt)
 R=$1; T=clang; export M=$R/ext/sms-pc-port/platform/mods E=$R/build/eclipse O=$R/build/mods; mkdir -p "$O"
 S=$E/shi/include; SHI="-I$S -I$S/JSystem -I$S/Dolphin -I$S/SMS -I$S/Kamek -I$S/Kuribo"
-DEF='-DNTSCU -DKURIBO_NO_TYPES -DBETTER_SMS_VERSION="v2.0" -DBETTER_SMS_CUSTOM_MUSIC=1 -DBETTER_SMS_EXTRA_SHINES=1 -DBETTER_SMS_EXTRA_OBJECTS=1 -DBETTER_SMS_EXTRA_COLLISION=1 -DBETTER_SMS_EXTENDED_RENDER_DISTANCE=1 -DBETTER_SMS_SLOT_B_SUPPORT=1 -DBETTER_SMS_SHADOW_MARIO_HEALTHBAR=1 -DSUPER_MARIO_ECLIPSE_VERSION="v1.1"'
+DEF='-DNDEBUG=1 -DNTSCU -DKURIBO_NO_TYPES -DBETTER_SMS_VERSION="v2.0" -DBETTER_SMS_CUSTOM_MUSIC=1 -DBETTER_SMS_EXTRA_SHINES=1 -DBETTER_SMS_EXTRA_OBJECTS=1 -DBETTER_SMS_EXTRA_COLLISION=1 -DBETTER_SMS_EXTENDED_RENDER_DISTANCE=1 -DBETTER_SMS_SLOT_B_SUPPORT=1 -DBETTER_SMS_SHADOW_MARIO_HEALTHBAR=1 -DSUPER_MARIO_ECLIPSE_VERSION="v1.1"'
 OPT="-O2 -g1 -w -funsigned-char -fms-extensions -fno-exceptions -fno-strict-aliasing -fwrapv -ffp-contract=off -fno-stack-protector -include $M/eclipse/shim/sms_mod_prelude.h"
 CXXO="-fno-threadsafe-statics -faligned-new=4 -fno-sized-deallocation -std=gnu++20"
 CC=clang; CXX=clang++; V=$(ls "$PS3DEV"/ppu/powerpc64-ps3-elf/include/c++ | head -1); I=$PS3DEV/ppu/powerpc64-ps3-elf/include
