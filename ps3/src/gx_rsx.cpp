@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 #include <rsx/nv40.h>
+#include <unistd.h>
 #include "gx_internal.h"
 #include "gx_tev.h"
 #include "gx_text.h"
@@ -1326,10 +1327,16 @@ static FpEntry& copyFp(uint32_t mode) {
 
 // ---- pixel counts: how much of each patch of goop is left. The game takes 4 off for each polygon it drew, so they are
 // added here. A count that was the same work a frame ago is answered with that frame's, which is there already.
-struct Count { uint32_t frame, triangles, when; };
+struct Count { uint32_t frame, triangles, when, since; };
 static Count s_counts[2][64];
 static int s_countSlot = -1;
 static uint32_t s_countFrame = ~0u, s_lastCount;
+// Nothing seen may be a drawing an emulator left out while it built the shader, so in the first second of a count
+// it is much, not nothing: the game raises what stands on goop that is gone.
+extern "C" {
+int port_count_believe;
+void port_count_wait(int ms) { while (ms-- > 0) { port_irq_check(); usleep(1000); } }
+}
 
 void pixMetricClear() {
     flushBatch();
@@ -1353,10 +1360,12 @@ uint32_t pixMetricRead() {
     c.when = rsx_count_end(half * 64 + slot);
     const Count& before = s_counts[half ^ 1][slot];
     const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
+    c.since = same ? before.since : c.frame;
     const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
     const uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
     static int said;
     if (!same && said < 200) { said++; port_log("[count] frame %u, %u: %u seen, %u pixels, %u triangles\n", g_displayFrames, slot, seen, n, s_countedTriangles); }
+    if (!n && s_countedTriangles && !port_count_believe && c.frame - c.since < 60) return s_lastCount = 1 << 20;
     return s_lastCount = n + s_countedTriangles * 4;
 }
 
