@@ -14,3 +14,12 @@ r(r'__builtin_bswap32(info.\1->mTextureOffset)', r'(info.\1->mTextureOffset)')  
 r('    n += apply(roots[2], SHI_NATIVE_FLAG_FIXES, True)\n', '')                                  # flags: from the top bit down
 sys.argv = [script] + sys.argv[2:]
 exec(compile(s, script, 'exec'), {'__name__': '__main__', '__file__': script})
+
+# Characters have no sign here, as on the GameCube, so the debug code's "wrong button" of -1 was 255: every button after it
+# was held against whatever lies past the end of the code, and an ordinary press at the logo could turn debug mode on.
+for f, a, b in (('include/BetterSMS/libs/cheathandler.hxx', '    s8 mInputIndex;', '    signed char mInputIndex;'),
+                ('src/debug/cheat.cpp', 'TMarioGamePad::START};', 'TMarioGamePad::START, 0};')):
+    p = sys.argv[2] + '/' + f; t = open(p, encoding='utf-8', newline='').read()
+    if b in t: continue
+    if t.count(a) != 1: sys.exit('eclipse-fixup.py: %d of: %s' % (t.count(a), a))
+    open(p, 'w', encoding='utf-8', newline='').write(t.replace(a, b))
