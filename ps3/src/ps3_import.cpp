@@ -59,14 +59,14 @@ std::vector<File> usb(bool top) {
     }
     return out;
 }
-// The best there is among them: a good one if any, else what is wrong with the one that comes closest
-DiscKind find(const std::vector<File>& from, File* disc) {
+// The best there is among them: one of the game asked for if any, else what is wrong with the one that comes closest
+DiscKind find(const std::vector<File>& from, File* disc, DiscKind game) {
     DiscKind best = DISC_NONE;
     for (const File& f : from) {
         if (f.size < 64 << 20 || ends(f.path, ".part")) continue;
         const DiscKind k = disc_kind(f.path.c_str());
-        if (k == DISC_GOOD) { *disc = f; return k; }
-        if (k != DISC_NONE) best = k;
+        if (k == game) { *disc = f; return k; }
+        if (k != DISC_NONE && k != DISC_GOOD && k != DISC_ECLIPSE) best = k;
     }
     return best;
 }
@@ -144,23 +144,38 @@ void packs() {
 }
 }  // namespace
 
-bool import_files(char* disc, size_t size) {
-    File f;
+bool import_files(Discs* d) {
+    static const struct { DiscKind kind; const char *file, *text; } games[2] = {
+        {DISC_GOOD, USRDIR "/sunshine", "Copying your disc image to the console. This is only done once.\nLeave the USB drive plugged in."},
+        {DISC_ECLIPSE, USRDIR "/eclipse", "Copying your Super Mario Eclipse disc image to the console. This is only done once.\nLeave the USB drive plugged in."},
+    };
+    File have[2];
+    bool on[2] = {false, false};
     remove(USRDIR "/sunshine.iso.part");  // of a copy that was cut short
-    while (find(files(USRDIR), &f) != DISC_GOOD) {
-        const DiscKind k = find(usb(true), &f);
-        if (k == DISC_GOOD) {
-            port_log("[import] a disc image on USB\n");
-            copy(f, ends(f.path, ".ciso") ? USRDIR "/sunshine.ciso" : USRDIR "/sunshine.iso", "Copying your disc image to the console. This is only done once.\nLeave the USB drive plugged in.");
-            if (find(files(USRDIR), &f) == DISC_GOOD) break;
+    remove(USRDIR "/eclipse.iso.part");
+    for (;;) {
+        DiscKind wrong = DISC_NONE;
+        for (int i = 0; i < 2; i++) {
+            on[i] = find(files(USRDIR), &have[i], games[i].kind) == games[i].kind;
+            if (on[i]) continue;
+            File f;
+            const DiscKind k = find(usb(true), &f, games[i].kind);
+            if (k == games[i].kind) {
+                port_log("[import] a disc image on USB\n");
+                copy(f, std::string(games[i].file) + (ends(f.path, ".ciso") ? ".ciso" : ".iso"), games[i].text);
+                on[i] = find(files(USRDIR), &have[i], games[i].kind) == games[i].kind;
+            } else if (k != DISC_NONE) wrong = k;
         }
-        port_log("[import] no disc image (%d)\n", int(k));
-        const char* const why = k == DISC_PACKED ? "This disc image is compressed. Convert it to ISO with Dolphin on a computer first.\n\nLook again?"
-                              : k == DISC_OTHER ? "This is another version of Super Mario Sunshine. The game needs the US version, GMSE01.\n\nLook again?"
+        if (on[0] || on[1]) break;
+        port_log("[import] no disc image (%d)\n", int(wrong));
+        const char* const why = wrong == DISC_PACKED ? "This disc image is compressed. Convert it to ISO with Dolphin on a computer first.\n\nLook again?"
+                              : wrong == DISC_OTHER ? "This is another version of Super Mario Sunshine. The game needs the US version, GMSE01.\n\nLook again?"
                               : "No disc image was found.\n\nCopy your own Super Mario Sunshine disc image (US version, .iso) to a USB drive and plug it in.\n\nLook again?";
         if (!ask(why, true)) return false;
     }
     packs();
-    snprintf(disc, size, "%s", f.path.c_str());
+    d->eclipse = on[1] && (!on[0] || ask("Play Super Mario Eclipse?\n\nYes: Super Mario Eclipse\nNo: Super Mario Sunshine", true));
+    snprintf(d->disc, sizeof d->disc, "%s", have[d->eclipse].path.c_str());
+    snprintf(d->sunshine, sizeof d->sunshine, "%s", on[0] ? have[0].path.c_str() : "0");
     return true;
 }

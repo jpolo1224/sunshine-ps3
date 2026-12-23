@@ -54,10 +54,15 @@ void* ps3_game_memory(size_t size) {
 }
 
 static void* run_game(void*) {
-    char disc[256];
-    if (!import_files(disc, sizeof disc)) return NULL;
-    port_log("[ps3] disc image %s\n", disc);
-    setenv("SMS_DISC_IMAGE", disc, 1);
+    static Discs d;
+    if (!import_files(&d)) return NULL;
+    port_log("[ps3] %s, disc image %s\n", d.eclipse ? "Eclipse" : "Sunshine", d.disc);
+    setenv("SMS_DISC_IMAGE", d.disc, 1);
+    setenv("SMS_CODE_MODS", d.eclipse ? "1" : "0", 1);  // Eclipse's code is in the program, and asleep for Sunshine
+    if (d.eclipse) {
+        setenv("SMS_PAUSE_TRACKER", "0", 1);  // it has its own
+        setenv("SMS_ECLIPSE_SUNSHINE_MOVIES", d.sunshine, 1);
+    }
     static char name[] = "sunshine";
     static char* argv[] = {name, NULL};
     port_init(1, argv);
