@@ -1188,8 +1188,11 @@ static bool depthWithoutAlpha() {
 }
 
 static uint32_t s_countedTriangles;
+static uint64_t s_sending;
+struct Sending { uint64_t from = rsx_ticks(), waited = gWaitedRsx; ~Sending() { s_sending += rsx_ticks() - from - (gWaitedRsx - waited); } };
 void flushBatch() {
     if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
+    const Sending timed;
     if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
     const uint32_t vbytes = uint32_t(s_data.size), ibytes = uint32_t(s_index.size * 4);
     if (!rsx_ring_reserve(((vbytes + 127) & ~127u) + ((ibytes + 127) & ~127u) + 32768)) {
@@ -1604,6 +1607,22 @@ static void countFrame() {
     draws = vertices = copies = 0;
 }
 
+// Where a second that ran slow went: the game, sending what it draws, and waiting for the RSX or the screen
+static void countTime() {
+    static uint64_t from, sent, rsx, screen;
+    static uint32_t draws, frames, told;
+    draws += s_frameDraws;
+    if (++frames < 60) return;
+    const uint64_t now = rsx_ticks();
+    const float ms = 1.0f / (79800.0f * frames), all = (now - from) * ms, s = (s_sending - sent) * ms, r = (gWaitedRsx - rsx) * ms, v = (gWaitedScreen - screen) * ms;
+    if (from && all < 200 && (all > 17.2f || ++told >= 10)) {
+        port_log("[time] %s %.1f ms a frame: game %.1f, sending %.1f, RSX %.1f, screen %.1f; %u draws\n", all > 17.2f ? "SLOW" : "fine", all, all - s - r - v, s, r, v, draws / frames);
+        told = 0;
+    }
+    from = now; sent = s_sending; rsx = gWaitedRsx; screen = gWaitedScreen;
+    draws = frames = 0;
+}
+
 void executeCopy(uint32_t ctrl) {
     if (!s_ready) return;
     flushBatch();
@@ -1633,6 +1652,7 @@ void executeCopy(uint32_t ctrl) {
     g_displayFrames++;
     freeOld(false);
     if (!s_hd.empty()) takeHd();
+    countTime();
     countFrame();
     if (g_displayFrames == 3) ps3_settings_load();
 }

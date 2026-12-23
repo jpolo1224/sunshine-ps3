@@ -48,8 +48,11 @@ static uint32_t put_label() {
 }
 static void wait_label(uint32_t v) {
     volatile uint32_t* label = (volatile uint32_t*)gcmGetLabelAddress(LABEL);
+    const uint64_t from = rsx_ticks();
     while ((int32_t)(*label - v) < 0) usleep(50);
+    gWaitedRsx += rsx_ticks() - from;
 }
+uint64_t gWaitedRsx, gWaitedScreen;
 void rsx_finish() { wait_label(put_label()); }
 
 void rsx_count_begin() {
@@ -187,7 +190,9 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
 uint32_t rsx_back_buffer() { return s_colour[s_back]; }
 
 void rsx_show() {
+    const uint64_t from = rsx_ticks();
     if (s_flipPending) while (gcmGetFlipStatus()) usleep(100);
+    gWaitedScreen += rsx_ticks() - from;
     gcmResetFlipStatus();
     s_frameLabel[s_back] = put_label();
     {
