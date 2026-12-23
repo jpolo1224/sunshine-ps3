@@ -11,3 +11,4 @@ disc/
 *.rvz
 tools/install.sh
 tools/crash.sh
+tools-local/
