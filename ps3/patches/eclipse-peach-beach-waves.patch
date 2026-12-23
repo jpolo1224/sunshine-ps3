@@ -1,7 +1,7 @@
 Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own waves over it
 --- a/src/MoveBG/MapObjWave.cpp	2026-12-23 18:03:13
 +++ b/src/MoveBG/MapObjWave.cpp	2026-12-23 18:03:13
-@@ -426,3 +426,156 @@
+@@ -426,3 +426,216 @@
  
  	gpMapObjWave = this;
  }
@@ -11,15 +11,20 @@ Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own 
 +extern "C" void port_log(const char*, ...);
 +
 +// Super Mario Eclipse's Peach Beach has a plain blue sheet for a sea. This
-+// lays the game's own waves over it, as sea.bmd's far sea is made: two layers
-+// of the picture moving over each other, added to what is there. The picture
-+// is the stage's own, of the pool on its hill.
++// gives it the two things the game's own seas have: sea.bmd's glitter, two
++// layers of a picture moving over each other and added to what is there, and
++// TMapObjWave's swell around Mario. The picture is the stage's own, of the
++// pool on its hill. The sheet hides what is under it, so it is let down by
++// the height of the swell; what Mario swims in stays where it was.
++static const f32 cSheetDrop = 24.0f;
++
 +class TFlatSeaWaves : public JDrama::TViewObj {
 +public:
 +	// "波" is where the lists of what is drawn when have the waves
-+	TFlatSeaWaves(const ResTIMG* image)
++	TFlatSeaWaves(const ResTIMG* image, TMapObjWave* swell)
 +	    : JDrama::TViewObj("波")
 +	    , mImage(image)
++	    , mSwell(swell)
 +	    , mTime(0.0f)
 +	{
 +	}
@@ -31,15 +36,19 @@ Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own 
 +			mTime += 1.0f / 2400.0f;
 +			if (mTime >= 10.0f)
 +				mTime -= 10.0f;
++			mSwell->movement();
 +		}
-+		if (cue & CUE_DRAW)
++		if (cue & CUE_DRAW) {
 +			draw();
++			mSwell->initDraw();
++			mSwell->draw();
++		}
 +	}
 +
 +private:
 +	void corner(f32 x, f32 z)
 +	{
-+		GXPosition3f32(x, 100.0f, z);
++		GXPosition3f32(x, 4.0f - cSheetDrop, z);
 +		GXTexCoord2f32(0.0005f * x + mTime, 0.0004f * z + mTime);
 +		GXTexCoord2f32(0.0006f * x - 0.3f * mTime, 0.0004f * z + mTime);
 +	}
@@ -120,8 +129,44 @@ Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own 
 +	}
 +
 +	const ResTIMG* mImage;
++	TMapObjWave* mSwell;
 +	f32 mTime;
 +};
++
++// The swell's picture: the same one from its second size on. The first is
++// empty, for the glitter to be gone near Mario
++static ResTIMG* swellImage(const ResTIMG* image)
++{
++	static ResTIMG near;
++	memcpy(&near, image, sizeof near);
++	near.width /= 2;
++	near.height /= 2;
++	near.mipmapCount -= 1;
++	near.imageDataOffset = (u32)image + image->imageDataOffset
++	                       + image->width * image->height / 2 - (u32)&near;
++	return &near;
++}
++
++static TMapObjWave* makeSwell(const ResTIMG* image)
++{
++	TMapObjWave* wave = new TMapObjWave("flat sea swell");
++	wave->mAreaSize   = 5200.0f;
++	wave->mGridSize   = 200.0f;
++	wave->mHalfSize   = wave->mAreaSize / 2.0f;
++	wave->mInvHalfSize     = 1.0f / wave->mHalfSize;
++	wave->mDivideNum       = wave->mAreaSize / wave->mGridSize;
++	wave->mTexture         = swellImage(image);
++	wave->mTexScrollSpeed  = 0.0015f;
++	wave->mTexScale0       = 0.0012f;
++	wave->mTexScale1       = 0.0015f;
++	wave->mHeightFadeDepth = 400.0f;
++	wave->mAlphaFadeDepth  = 150.0f;
++	wave->mWaveFreqX       = 0.02f;
++	wave->mWaveFreqZ       = 0.03f;
++	wave->mWaveHeightX = wave->mWaveHeightMaxX = 12.0f;
++	wave->mWaveHeightZ = wave->mWaveHeightMaxZ = 10.0f;
++	return wave;
++}
 +
 +static u32 seaWord(const u8* p)
 +{
@@ -130,8 +175,8 @@ Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own 
 +
 +JDrama::TViewObj* port_flat_sea_waves()
 +{
-+	const u8* sheet
-+	    = (const u8*)JKRGetResource("/scene/mapObj/woodblocklarge.bmd");
++	u8* sheet
++	    = (u8*)JKRGetResource("/scene/mapObj/woodblocklarge.bmd");
 +	const u8* map = (const u8*)JKRGetResource("/scene/map/map/map.bmd");
 +	if (!sheet || !map || JKRGetResource("/scene/map/map/sea.bmd"))
 +		return nullptr;
@@ -150,9 +195,24 @@ Reason: port: Super Mario Eclipse's flat sea at Peach Beach gets the game's own 
 +			const u8* e = names + 4 + i * 4;
 +			if (strcmp((const char*)names + (e[2] << 8 | e[3]), "B_ENKEIwave"))
 +				continue;
-+			port_log("[sea] waves over the flat sea\n");
-+			return new TFlatSeaWaves(
-+			    (const ResTIMG*)(at + seaWord(at + 12) + i * 32));
++			const ResTIMG* image
++			    = (const ResTIMG*)(at + seaWord(at + 12) + i * 32);
++			if (image->format != GX_TF_I4 || image->mipmapCount < 3)
++				return nullptr;
++			u8* v = sheet + 0x20;
++			for (u32 k = seaWord(sheet + 12); k && memcmp(v, "VTX1", 4); --k)
++				v += seaWord(v + 4);
++			int moved = 0;
++			if (memcmp(v, "VTX1", 4) == 0) {
++				f32* pos = (f32*)(v + seaWord(v + 12));
++				for (int k = 0; k < 6; ++k)
++					if (fabsf(pos[k * 3 + 1]) < 2.0f) {
++						pos[k * 3 + 1] -= cSheetDrop;
++						++moved;
++					}
++			}
++			port_log("[sea] waves over the flat sea, %d corners let down\n", moved);
++			return new TFlatSeaWaves(image, makeSwell(image));
 +		}
 +	}
 +	return nullptr;
