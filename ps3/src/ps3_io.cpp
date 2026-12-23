@@ -11,6 +11,7 @@
 #include <lv2/thread.h>
 #include <sys/thread.h>
 extern "C" void port_log(const char* fmt, ...);
+#include "ps3_online.h"
 
 // ---------------------------------------------------------------- controllers, as SDL's events
 
@@ -98,6 +99,7 @@ static void answered(msgButton b, void*) {
     s_settle = 20;
     if (b == MSG_DIALOG_BTN_YES) { port_log("[pad] back to the title\n"); gResetFlag |= 15; }
 }
+void ps3_to_title(void) { gResetFlag |= 15; }
 int GXPC_RequestQuit(void) {
     if (s_asking) return 1;
     s_asking = true;
@@ -131,7 +133,8 @@ void sms_gx_pump_events(void) {
     static padInfo info;
     if (ioPadGetInfo(&info)) return;
     if (s_settle) s_settle--;
-    const bool taken = (info.info & 1) || s_asking || s_settle;  // the PS button's menu is open, or the question is
+    const bool online = online_update();
+    const bool taken = online || (info.info & 1) || s_asking || s_settle;  // the PS button's menu is open, or the question is
     s_connected = 0;
     for (int i = 0; i < PADS; i++) {
         Pad& p = s_pad[i];

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """patch-port.py <sms-pc-port> <out>: a copy of the PC port's platform layer, changed for PS3 (<out>/port).
 Every change must match exactly once, or this stops."""
-import os, re, shutil, sys
+import os, re, shutil, subprocess, sys
 src, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 P = out + '/port'
 shutil.rmtree(P, ignore_errors=True)
@@ -95,13 +95,17 @@ edit('platform/gx/src/gx_settings.cpp',
      ('{"Bilinear", "Sharp", "Nearest", "FSR 1", "NIS"}', '{"Smooth", "Sharp"}'),
      ('kFilterCodes[] = {0, 2, 1, 3, 4}', 'kFilterCodes[] = {0, 2}'))
 edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
+edit('src/port_include/port_settings.h', ('\tPORT_SETTINGS_PAGE_HUD,\n', '\tPORT_SETTINGS_PAGE_HUD,\n\tPORT_SETTINGS_PAGE_ONLINE,\n'),
+     ('// The menu\'s view (', 'const PortSetting* ps3_online_settings(int* count);\n// The menu\'s view ('))
 edit('platform/misc/port_settings.cpp',
+     ('"Controls", "HUD"}', '"Controls", "HUD", "Online"}'),
+     ('    t = port_character_settings(&n);\n', '    t = ps3_online_settings(&n);\n    add(t, n);\n    t = port_character_settings(&n);\n'),
      ('void build() {\n', '''const PortSetting* onPs3(const PortSetting* s) {
     static const char* const kHidden[] = {
         "graphicsPreset", "sharpen", "fsrMode", "fullscreen", "fullscreenMode",
         "exclusiveResolution", "display", "colorSpace", "gameGamma", "displayGamma", "vsync", "overlay", "mouseCamera", "rawMouse",
         "closeCameraMouse", "mouseSensitivity", "fluddTrigger", "softTrigger", "preciseTimer", "specialShines", "promptPad",
-        "textureLoading", "shaderWarmup", "mpCollision"};
+        "textureLoading", "shaderWarmup"};
     static const struct { const char *id, *name, *hint; } kSaid[] = {
         {"resolution", nullptr, "HD draws a sharper picture. Native is the GameCube's own."},
         {"msaa", nullptr, "Smooths the edges of shapes. 4x is smoother, 2x is lighter."},
@@ -116,6 +120,7 @@ edit('platform/misc/port_settings.cpp',
         {"invertCameraY", nullptr, "Flips the right stick up and down."},
         {"cstickOrbit", "Right Stick Tilts Camera", "Up and down tilts the camera. Hold the stick in to zoom."},
         {"cameraSpeed", nullptr, "How fast the right stick turns the camera. 100 is the original speed."},
+        {"mpCollision", "Players Collide", "Players bump into each other and bounce off heads."},
         {"rumbleStrength", nullptr, "50 is the console's rumble, more runs it more often."}};
     if (!s->id) return s;
     for (const char* id : kHidden) if (!strcmp(id, s->id)) return nullptr;
@@ -123,6 +128,7 @@ edit('platform/misc/port_settings.cpp',
         if (strcmp(said.id, s->id)) continue;
         PortSetting* own = new PortSetting(*s);
         if (said.name) own->name = said.name;
+        if (!strcmp(s->id, "mpCollision")) own->page = PORT_SETTINGS_PAGE_ONLINE;
         own->hint = said.hint;
         return own;
     }
@@ -220,9 +226,10 @@ game('libs/JSystem/include/JSystem/JSupport/JSUInputStream.hpp',
      ('static void swapBE(void* buf, s32 size)\n\t{\n', 'static void swapBE(void* buf, s32 size)\n\t{\n\t\treturn; /* PS3 */\n', 1))
 game('src/System/ParamInst.cpp', ('i < w / 2; i++', 'i < 0; i++', 1))
 game('include/Strategic/spcinterp.hpp', *[('src[sizeof(%s) - 1 - i]' % t, 'src[i]', 1) for t in ('f32', 's32', 'u32')])
+exec(open(os.path.dirname(os.path.abspath(__file__)) + '/patch-online.py', encoding='utf-8').read())
 left = []
 # Nothing may turn bytes around that this script does not know of
-for top in (out + '/patched', P + '/platform', P + '/src'):
+for top in (out + '/patched', P + '/platform', P + '/src', P + '/ext'):
     for d, _, names in os.walk(top):
         for n in names:
             if not n.endswith(('.c', '.cpp', '.h', '.hpp', '.inc')): continue
