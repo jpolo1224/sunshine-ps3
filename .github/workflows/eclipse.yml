@@ -1,0 +1,39 @@
+name: eclipse
+# Super Mario Eclipse's code (GPL-3, fetched, never kept here) for the PS3. No disc image is used here.
+on:
+  push:
+    branches: [eclipse]
+    paths: ['tools/eclipse-*', '.github/workflows/eclipse.yml']
+concurrency:
+  group: eclipse
+  cancel-in-progress: true
+env:
+  PORT_REF: 8068404d869fe82cc0162e2bc1a996383e0d1195
+jobs:
+  mods:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          grep PRETTY /etc/os-release
+          (apt-get update -qq && apt-get install -y -qq python3 git make patch ${{ matrix.compiler == 'clang' && 'clang' || '' }}) 2>&1 | tail -2
+      - name: Sources
+        shell: bash
+        run: bash tools/sources.sh && bash tools/eclipse-sources.sh "$PWD"
+      - name: Compile
+        shell: bash
+        run: bash tools/eclipse-build.sh "$PWD" ${{ matrix.compiler }} 2>&1 | tee eclipse.log; exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eclipse-${{ matrix.compiler }}
+          path: |
+            eclipse.log
+            build/eclipse-*/*.err
+          retention-days: 5
