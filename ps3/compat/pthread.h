@@ -5,23 +5,24 @@
 #include <stddef.h>
 #include <sys/thread.h>
 #include <sys/mutex.h>
+#include <sys/sem.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct {
-	volatile uint32_t state; /* 0 = not created, 1 = being created, 2 = ready */
+typedef struct { /* see ps3_locks.h */
+	volatile uint32_t word;
 	int type;
-	sys_mutex_t id;
+	volatile uint32_t made, owner, depth;
+	sys_sem_t id;
 } pthread_mutex_t;
 typedef struct { int type; } pthread_mutexattr_t;
 typedef struct ps3_pthread *pthread_t;
 typedef struct { int detached; size_t stack; } pthread_attr_t;
 
-/* lv2 ties a condition variable to one mutex, so it is made at the first wait. */
-typedef struct { u32 id; volatile int ready; } pthread_cond_t;
-#define PTHREAD_COND_INITIALIZER { 0, 0 }
+typedef struct { volatile uint32_t ready, waiting; sys_sem_t id; } pthread_cond_t;
+#define PTHREAD_COND_INITIALIZER { 0, 0, 0 }
 struct timespec;
 #include <sched.h>
 #ifndef PTHREAD_EXPLICIT_SCHED
@@ -35,7 +36,8 @@ typedef struct { int unused; } pthread_condattr_t;
 #define PTHREAD_CREATE_JOINABLE 0
 #define PTHREAD_CREATE_DETACHED 1
 #define PTHREAD_MUTEX_DEFAULT PTHREAD_MUTEX_NORMAL
-#define PTHREAD_MUTEX_INITIALIZER { 0, PTHREAD_MUTEX_RECURSIVE, 0 }
+#define PTHREAD_MUTEX_INITIALIZER { 0, PTHREAD_MUTEX_RECURSIVE, 0, 0, 0, 0 }
+#include "ps3_lock_count.h"
 
 int pthread_mutexattr_init(pthread_mutexattr_t *a);
 int pthread_mutexattr_settype(pthread_mutexattr_t *a, int type);

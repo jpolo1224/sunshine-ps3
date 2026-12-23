@@ -61,6 +61,7 @@ struct Put {
      ('\t\t\t\tmemcpy(stamped + n, &now, 4);\n', '\t\t\t\tmemcpy(stamped + n, &now, 4);\n\t\t\t\tps3_turn(stamped + n, 4);\n'))
 # Hosting and joining while the game runs
 edit(M + 'game/mp_game.cpp',
+     ('\tif (statusOn && (paused || s_statusFrames > 0)) {\n', '\tif (statusOn && paused) {\n'),
      ('\t\t\tmemcpy(data + 12, &e->mRotation.y, 4);\n', '\t\t\tmemcpy(data + 12, &e->mRotation.y, 4);\n\t\t\tps3_words(data, 4);\n'),
      ('\tmemcpy(&yawDeg, d + 12, 4);\n', '\tmemcpy(&yawDeg, d + 12, 4);\n\tps3_words(&at.x, 3);\n\tps3_words(&yawDeg, 1);\n'),
      ('\tmemcpy(buf + n, values, sizeof values); // the same build on both sides: the same float layout\n', '\tmemcpy(buf + n, values, sizeof values);\n\tps3_words(buf + n, 8);\n'),

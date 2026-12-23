@@ -214,42 +214,7 @@ int pthread_mutexattr_init(pthread_mutexattr_t *a) { a->type = PTHREAD_MUTEX_NOR
 int pthread_mutexattr_settype(pthread_mutexattr_t *a, int type) { a->type = type; return 0; }
 int pthread_mutexattr_destroy(pthread_mutexattr_t *a) { (void)a; return 0; }
 
-static int mutex_create(pthread_mutex_t *m) {
-	sys_mutex_attr_t attr;
-	sysMutexAttrInitialize(attr);
-	/* Recursive always: lv2 returns EDEADLK where a plain pthread mutex would hang, and
-	 * libjuice's callers never rely on that hang. */
-	attr.attr_recursive = SYS_MUTEX_ATTR_RECURSIVE;
-	return sysMutexCreate(&m->id, &attr);
-}
-
-int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a) {
-	m->type = a ? a->type : PTHREAD_MUTEX_NORMAL;
-	if (mutex_create(m) != 0) return EAGAIN;
-	m->state = 2;
-	return 0;
-}
-
-static void mutex_ready(pthread_mutex_t *m) {
-	if (m->state == 2) return;
-	if (__sync_bool_compare_and_swap(&m->state, 0, 1)) {
-		mutex_create(m);
-		__sync_synchronize();
-		m->state = 2;
-		return;
-	}
-	while (m->state != 2) sysThreadYield();
-}
-
-int pthread_mutex_lock(pthread_mutex_t *m) { mutex_ready(m); return sysMutexLock(m->id, 0) ? EINVAL : 0; }
-int pthread_mutex_unlock(pthread_mutex_t *m) { return sysMutexUnlock(m->id) ? EPERM : 0; }
-int pthread_mutex_destroy(pthread_mutex_t *m) {
-	if (m->state == 2) sysMutexDestroy(m->id);
-	m->state = 0;
-	return 0;
-}
-
-int pthread_mutex_trylock(pthread_mutex_t *m) { mutex_ready(m); return sysMutexTryLock(m->id) ? EBUSY : 0; }
+#include "ps3_locks.h"
 
 int pthread_attr_init(pthread_attr_t *a) { memset(a, 0, sizeof(*a)); return 0; }
 int pthread_attr_destroy(pthread_attr_t *a) { (void)a; return 0; }
@@ -319,20 +284,6 @@ void pthread_exit(void *ret) {
 
 int pthread_cancel(pthread_t t) { (void)t; return ENOSYS; }
 
-int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) { (void)a; c->id = 0; c->ready = 0; return 0; }
-int pthread_cond_destroy(pthread_cond_t *c) { if (c->ready) sysCondDestroy(c->id); c->ready = 0; return 0; }
-static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, u64 usec) {
-	if (!c->ready) {
-		sys_cond_attr_t attr;
-		memset(&attr, 0, sizeof(attr));
-		sysCondAttrInitialize(attr);
-		if (sysCondCreate(&c->id, m->id, &attr) != 0) return EAGAIN;
-		c->ready = 1;
-	}
-	s32 r = sysCondWait(c->id, usec);
-	return r == 0 ? 0 : usec ? ETIMEDOUT : EINVAL;
-}
-/* Not ready means nobody has ever waited, so there is nobody to wake. */
 int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) { return cond_wait(c, m, 0); }
 int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until) {
 	struct timespec now;
@@ -353,8 +304,6 @@ int clock_nanosleep(clockid_t clk, int flags, const struct timespec *t, struct t
 	if (usec > 0) sysUsleep((u64)usec);
 	return 0;
 }
-int pthread_cond_signal(pthread_cond_t *c) { return c->ready && sysCondSignal(c->id) ? EINVAL : 0; }
-int pthread_cond_broadcast(pthread_cond_t *c) { return c->ready && sysCondBroadcast(c->id) ? EINVAL : 0; }
 
 int pthread_attr_setschedpolicy(pthread_attr_t *a, int policy) { (void)a; (void)policy; return ENOTSUP; }
 int pthread_attr_getschedparam(const pthread_attr_t *a, struct sched_param *p) { (void)a; (void)p; return ENOTSUP; }
