@@ -1355,6 +1355,8 @@ uint32_t pixMetricRead() {
     const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
     const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
     const uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
+    static int said;
+    if (!same && said < 200) { said++; port_log("[count] frame %u, %u: %u seen, %u pixels, %u triangles\n", g_displayFrames, slot, seen, n, s_countedTriangles); }
     return s_lastCount = n + s_countedTriangles * 4;
 }
 
