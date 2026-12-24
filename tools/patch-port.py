@@ -316,6 +316,77 @@ edit('platform/os/os_thread.cpp', ('"or 27,27,27"', '"or 31,31,31"'),
 edit('platform/os/os_thread.cpp', ('void idle_wait()\n{\n', 'void idle_wait()\n{\n\tTimed timed(T_IDLE);\n'),
      ('void deliver_irqs()\n{\n', 'void deliver_irqs()\n{\n\tTimed timed(T_EVENTS);\n'))
 edit('platform/dvd/dvd.cpp', ('s32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n', 's32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n\tTimed timed(T_DISC);\n'))
+# A language's levels are the disc's with its text put in, made in memory. In one block, without copies, and only the one
+# before is kept: four of them, and what making the next took, left a PS3 with little. Without room it is the disc's.
+edit('platform/dvd/dvd.cpp',
+     ('bool read_host(const std::string& path, std::vector<u8>& out)\n', '''// yaz0_store in place, from the end: a byte goes in front of every eight
+void yaz0_store_here(std::vector<u8>& a)
+{
+	const size_t n = a.size(), groups = (n + 7) / 8;
+	a.resize(16 + n + groups);
+	for (size_t i = groups; i-- > 0;) {
+		memmove(&a[17 + i * 9], &a[i * 8], std::min<size_t>(8, n - i * 8));
+		a[16 + i * 9] = 0xFF;
+	}
+	memset(a.data(), 0, 16);
+	memcpy(a.data(), "Yaz0", 4);
+	put32(&a[4], (u32)n);
+}
+void drop_oldest_patched()
+{
+	const u32 old = g_patched_recent.front();
+	g_patched_recent.pop_front();
+	ArchivePatch& q   = g_patches[old];
+	g_fst[old].mem    = q.orig_mem;
+	g_fst[old].length = q.orig_len;
+	std::vector<u8>().swap(q.built);
+}
+
+bool read_host(const std::string& path, std::vector<u8>& out)
+'''),
+     ('	std::vector<u8> src(p.orig_len), raw;\n', '''	while (g_patched_recent.size() > 1) // the oldest goes back to being made on its next open
+		drop_oldest_patched();
+	size_t added = 64;
+	for (const auto& f : p.files) {
+		struct stat st;
+		if (!stat(f.second.c_str(), &st))
+			added += (size_t)st.st_size + 32;
+	}
+	const auto room = [&](size_t bytes) {
+		void* volatile t = malloc(bytes); // volatile: or the compiler leaves both out
+		const bool ok = t != nullptr;
+		free(t);
+		if (!ok)
+			port_log("[dvd] %s: no room for its %u KB, the disc's is used; %u KB free\\n", d.name.c_str(), (unsigned)(bytes >> 10), ps3_free_kb());
+		return ok;
+	};
+	if (!room(p.orig_len))
+		return;
+	std::vector<u8> src(p.orig_len), raw;
+'''),
+     ('	if (packed ? !yaz0_decode(src, raw) : (raw.swap(src), false))\n		return;\n', '''	const size_t whole = (packed ? be32(&src[4]) : src.size()) + added;
+	if (!room(whole + whole / 8 + 32))
+		return;
+	raw.reserve(whole + whole / 8 + 32);
+	if (packed ? !yaz0_decode(src, raw) : (raw.assign(src.begin(), src.end()), false))
+		return;
+	std::vector<u8>().swap(src);
+'''),
+     ('	p.built  = packed ? yaz0_store(raw) : std::move(raw);\n', '	if (packed)\n		yaz0_store_here(raw);\n	p.built  = std::move(raw);\n'),
+     ('''	while (g_patched_recent.size() > 4) { // the oldest goes back to being made on its next open
+		u32 old = g_patched_recent.front();
+		g_patched_recent.pop_front();
+		ArchivePatch& q  = g_patches[old];
+		g_fst[old].mem    = q.orig_mem;
+		g_fst[old].length = q.orig_len;
+		std::vector<u8>().swap(q.built);
+	}
+''', '''	size_t kept = 0;
+	for (u32 e : g_patched_recent)
+		kept += g_patches[e].built.capacity();
+	port_log("[dvd] %s in another language, %u KB; %u kept, %u KB in all, %u KB free\\n", d.name.c_str(), (unsigned)(p.built.size() >> 10), (unsigned)g_patched_recent.size(), (unsigned)(kept >> 10), ps3_free_kb());
+'''),
+     ('#include <mutex>\n', '#include <mutex>\nextern "C" unsigned ps3_free_kb(void);\n'))
 # The game's clock keeps step with the screen
 edit('platform/vi/vi.cpp', ('\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n',
      '\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n\t\tif (speed <= 1)\n\t\t\tt.tv_nsec += ps3_refresh_nudge((int64_t)t.tv_sec * 1000000000 + t.tv_nsec, period_ns);\n'))
