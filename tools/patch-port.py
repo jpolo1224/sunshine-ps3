@@ -104,7 +104,7 @@ static inline void writeXFat(uint16_t addr, uint32_t count, const uint8_t* bytes
         if (i == count) return;
         onStateChange();
         for (; i < count; i++) to[i] = in[i];
-        markXfMemDirty();
+        markXfMem(addr, count);
         return;
     }
     while (count) {
@@ -505,3 +505,17 @@ edit('platform/gx/src/gx_fifo.cpp', ("""                p += 24;
             }
             if (!head && (v >> 16) - 0x80u < 0x40u) { p += 5; avail -= 5; }
 """))
+
+# What changes is noted, so that what was worked out from the rest is kept (ps3/src/gx_changed.h)
+edit('platform/gx/src/gx_fifo.cpp', ('#include "gx_thread.h"\nnamespace gx {', '#include "gx_thread.h"\n#include "gx_changed.h"\nnamespace gx {\nstatic const ChangedBy kChangedBy;'),
+     ('            g.kreg[reg & 7] = data;\n', '            g.kreg[reg & 7] = data;\n            g_changed |= CH_TEV;\n'),
+     ("""        onStateChange();
+        g.bp[reg] = data;
+    }
+""", """        onStateChange();
+        g.bp[reg] = data;
+        g_changed |= kChangedBy.bp[reg];
+    }
+"""), ('                markXfMemDirty();\n', '                markXfMem(addr, 1);\n'),
+     ('                g.xfReg[r] = v;\n', '                g.xfReg[r] = v;\n                g_changed |= kChangedBy.xf[r];\n'),
+     ('    memset(&g, 0, sizeof(g));\n', '    memset(&g, 0, sizeof(g));\n    g_changed = ~0u;\n    markXfMem(0, XF_MEM_WORDS);\n'))
