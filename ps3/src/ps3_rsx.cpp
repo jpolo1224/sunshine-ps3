@@ -18,7 +18,7 @@ enum { LIBRARY_BYTES = 64 << 10, SEGMENTS = 4, SEGMENT_BYTES = 512 << 10, SEGMEN
        ROOM = 8192, RING_BYTES = 8 << 20, LABEL = 255 };
 
 uint32_t* gRsxAt;
-uint32_t gScreenW, gScreenH, gRingGeneration = 1;
+uint32_t gScreenW, gScreenH, gScreenPitch, gRingGeneration = 1;
 static gcmContextData* s_ctx;
 static uint32_t* s_segment[SEGMENTS];
 static uint32_t s_segmentOffset[SEGMENTS], s_segmentLabel[SEGMENTS];
@@ -116,10 +116,11 @@ static bool set_mode() {
         c.resolution = m;
         c.format = VIDEO_BUFFER_FORMAT_XRGB;
         c.aspect = VIDEO_ASPECT_AUTO;
-        c.pitch = res.width * 4;
+        c.pitch = gcmGetTiledPitchSize(res.width * 4);  // 1080 lines need rows a little longer than they are
         if (videoConfigure(VIDEO_PRIMARY, &c, NULL, 0)) continue;
         gScreenW = res.width;
         gScreenH = res.height;
+        gScreenPitch = c.pitch;
         return true;
     }
     return false;
@@ -139,7 +140,32 @@ void* rsx_alloc(uint32_t bytes, uint32_t* offset) {
     *offset = o;
     return p;
 }
+// The chip has 15 regions of tiles
+enum { REGIONS = 15, TILE = 64 << 10 };
+static void* s_region[REGIONS];
+void* rsx_alloc_tiled(uint32_t pitch, uint32_t rows, bool depth, uint32_t* offset) {
+    static int off = -1;  // debug/no_tiles.txt
+    if (off < 0) { FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/no_tiles.txt", "r"); off = f != NULL; if (f) fclose(f); }
+    int i = 0;
+    while (i < REGIONS && s_region[i]) i++;
+    if (off || i == REGIONS || !pitch || gcmGetTiledPitchSize(pitch) != pitch) return NULL;
+    const uint32_t bytes = (pitch * ((rows + 63) & ~63u) + TILE - 1) & ~uint32_t(TILE - 1);
+    void* p = rsxMemalign(TILE, bytes);
+    if (!p) return NULL;
+    u32 o = 0;
+    rsxAddressToOffset(p, &o);
+    if (o & (TILE - 1)) { rsxFree(p); return NULL; }
+    rsx_finish();
+    s32 r = gcmSetTileInfo(i, GCM_LOCATION_RSX, o, bytes, pitch, GCM_COMPMODE_DISABLED, 0, depth ? 2 : 0);
+    if (!r) r = gcmBindTile(i);
+    if (r) { port_log("[rsx] no tiles for %u x %u rows: %08x\n", pitch, rows, (unsigned)r); rsxFree(p); return NULL; }
+    s_region[i] = p;
+    s_used += s_sizes[p] = bytes;
+    *offset = o;
+    return p;
+}
 void rsx_free(void* p) {
+    for (int i = 0; p && i < REGIONS; i++) if (s_region[i] == p) { rsx_finish(); gcmUnbindTile(i); s_region[i] = NULL; }
     auto it = s_sizes.find(p);
     if (it != s_sizes.end()) { s_used -= it->second; s_sizes.erase(it); }
     rsxFree(p);
@@ -236,16 +262,17 @@ bool rsx_open() {
         if (!s_ring[i]) return false;
     }
     for (int i = 0; i < SCREENS; i++) {
-        void* picture = rsx_alloc(gScreenW * 4 * ((gScreenH + 63) & ~63), &s_colour[i]);
+        void* picture = rsx_alloc_tiled(gScreenPitch, gScreenH, false, &s_colour[i]);
+        if (!picture) picture = rsx_alloc(gScreenPitch * ((gScreenH + 63) & ~63), &s_colour[i]);
         if (!picture) { if (i < 2) return false; break; }  // two will do
-        memset(picture, 0, gScreenW * 4 * gScreenH);
-        gcmSetDisplayBuffer(i, s_colour[i], gScreenW * 4, gScreenW, gScreenH);
+        memset(picture, 0, gScreenPitch * gScreenH);
+        gcmSetDisplayBuffer(i, s_colour[i], gScreenPitch, gScreenW, gScreenH);
         s_screens = i + 1;
     }
     sysUtilRegisterCallback(0, on_event, NULL);
     gcmResetFlipStatus();
     open_screen();
-    port_log("[rsx] %ux%u, %u screen buffers\n", gScreenW, gScreenH, s_screens);
+    port_log("[rsx] %ux%u, %u screen buffers%s\n", gScreenW, gScreenH, s_screens, s_region[0] ? " in tiles" : "");
     return true;
 }
 

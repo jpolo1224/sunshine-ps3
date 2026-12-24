@@ -1,4 +1,5 @@
 #include "gx_tev.h"
+#include "fp_tidy.h"
 #include <math.h>
 #include <string.h>
 
@@ -333,7 +334,17 @@ struct Fp {
     void op2(int op, int d, int m, Src a, Src b, bool sat = false, int scale = 0) { Src s[2] = {a, b}; emit(op, d, m, s, 2, 0, sat, scale); }
     void mad(int d, int m, Src a, Src b, Src c, bool sat = false, int scale = 0) { Src s[3] = {a, b, c}; emit(MAD, d, m, s, 3, 0, sat, scale); }
     void tex(int d, int unit, Src uv, bool divide = false) { emit(divide ? TXP : TEX, d, XYZW, &uv, 1, unit); }
-    void end() { o.words[last] |= halves(1); }
+    void end() {
+        o.words[last] |= halves(1);
+        static_assert(sizeof(FpPatch) == sizeof(FpNumber), "the same two halves");
+        const uint64_t within = 15ull << FC_KONST | 1ull << FC_FOGCOLOR;
+        int numbers = int(o.patches.size()), regs = int(o.regs);
+        const size_t had = o.patches.size();
+        o.patches.resize(o.words.size() / 8 + 1);
+        const int left = fp_tidy(o.words.data(), int(o.words.size()), reinterpret_cast<FpNumber*>(o.patches.data()), &numbers, within, &regs);
+        if (left) { o.words.resize(size_t(left)); o.patches.resize(size_t(numbers)); o.regs = uint32_t(regs); }
+        else { o.patches.resize(had); o.regs = (o.regs + 1) & ~1u; }
+    }
 };
 
 struct Tev {

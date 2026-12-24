@@ -1627,7 +1627,7 @@ static void show(int x, int y, int w, int h) {
     num[FC_ALPHA][2] = std::max(1.0f, float(gScreenH) / std::max(1, p.y1 - p.y0));
     for (int i = 0; i < 2; i++) num[FC_FOG][i] = 0.5f - 0.5f / num[FC_ALPHA][1 + i];
     const uint32_t how = (s_post.filter == 2 ? SHOW_SHARP : 0) | (s_post.fxaa ? SHOW_FXAA : 0) | (s_post.gamma != 1.0f ? SHOW_GAMMA : 0);
-    setTarget(rsx_back_buffer(), gScreenW * 4, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
+    setTarget(rsx_back_buffer(), gScreenPitch, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
     const auto present = [&](uint32_t mode) {
         blit(showFps[mode], false, true, float(p.x0), float(p.y0), float(p.x1 - p.x0), float(p.y1 - p.y0), (gScreenW - pw) / 2, 0, pw, gScreenH,
@@ -1697,7 +1697,9 @@ static bool start() {
     if (!rsx_open()) return false;
     void* arena;
     s_noZetaPitch = std::max(gScreenW, uint32_t(EFB_PITCH / 4)) * 4;
-    if (!rsx_alloc(EFB_PITCH * EFB_LINES, &s_efb) || !rsx_alloc(EFB_PITCH * EFB_LINES, &s_zeta) ||
+    const bool tiles = rsx_alloc_tiled(EFB_PITCH, EFB_LINES, false, &s_efb), depthTiles = rsx_alloc_tiled(EFB_PITCH, EFB_LINES, true, &s_zeta);
+    port_log("[gx] tiles: colour %s, depth %s\n", tiles ? "yes" : "no", depthTiles ? "yes" : "no");
+    if ((!tiles && !rsx_alloc(EFB_PITCH * EFB_LINES, &s_efb)) || (!depthTiles && !rsx_alloc(EFB_PITCH * EFB_LINES, &s_zeta)) ||
         !rsx_alloc(EFB_W * EFB_H, &s_packed) ||
         !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_LINES)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
         return false;
@@ -1719,15 +1721,22 @@ static bool start() {
 
 // ------------------------------------------------------------------ what the settings menu changes
 static void hudOver() { s_hud = false; s_hudPanes.clear(); s_hudAnchor = -1.0f; }
+static void* tiledRoom(uint32_t pitch, uint32_t rows, bool depth, uint32_t* offset) {
+    void* p = rsx_alloc_tiled(pitch, rows, depth, offset);
+    if (p) return p;
+    if (!(p = textureRoom(pitch * rows + (256 << 10), offset))) return textureRoom(pitch * rows, offset);  // other things make way for it
+    rsx_free(p);
+    p = rsx_alloc_tiled(pitch, rows, depth, offset);
+    return p ? p : textureRoom(pitch * rows, offset);
+}
 // Buffers for so many samples; what there was stays when there is no room
 static bool multisample(uint32_t samples) {
     if (samples == s_samples) return true;
     void *colour = nullptr, *zeta = nullptr;
     uint32_t colourAt = 0, zetaAt = 0;
     if (samples) {
-        const uint32_t bytes = EFB_PITCH * acrossOf(samples) * EFB_LINES * downOf(samples);
-        colour = textureRoom(bytes, &colourAt);
-        zeta = colour ? textureRoom(bytes, &zetaAt) : nullptr;
+        colour = tiledRoom(EFB_PITCH * acrossOf(samples), EFB_LINES * downOf(samples), false, &colourAt);
+        zeta = colour ? tiledRoom(EFB_PITCH * acrossOf(samples), EFB_LINES * downOf(samples), true, &zetaAt) : nullptr;
         if (!zeta) {
             if (colour) rsx_free(colour);
             s_texChanged = true;

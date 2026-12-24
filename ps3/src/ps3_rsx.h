@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 extern uint32_t* gRsxAt;                     // where the next command goes; rsx_room() first
-extern uint32_t gScreenW, gScreenH;
+extern uint32_t gScreenW, gScreenH, gScreenPitch;
 bool rsx_open();
 void rsx_room();                             // room for 8192 words
 void rsx_submit();                           // lets the RSX start on what is there
@@ -24,6 +24,8 @@ const uint8_t* rsx_bring_back(uint32_t from, uint32_t pitch, uint32_t w, uint32_
 
 // Graphics memory
 void* rsx_alloc(uint32_t bytes, uint32_t* offset);
+// Rows laid out in tiles, which the RSX draws into with far fewer trips to memory; read and written as ever. NULL: not to be had
+void* rsx_alloc_tiled(uint32_t pitch, uint32_t rows, bool depth, uint32_t* offset);
 void rsx_free(void* p);
 uint32_t rsx_left();                         // bytes nobody has asked for yet
 // This frame's part of a buffer that starts over every other frame. reserve() first, once per draw: when there is
