@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sysutil/sysutil.h>
 #include "ps3_import.h"
+#include "ps3_language.h"
 #include "ps3_port.h"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -63,6 +64,7 @@ static void* run_game(void*) {
         setenv("SMS_PAUSE_TRACKER", "0", 1);  // it has its own
         setenv("SMS_ECLIPSE_SUNSHINE_MOVIES", d.sunshine, 1);
     }
+    if (!d.eclipse) language_start();  // the packs are for Sunshine's own text
     static char name[] = "sunshine";
     static char* argv[] = {name, NULL};
     port_init(1, argv);

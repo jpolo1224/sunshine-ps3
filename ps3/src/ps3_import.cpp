@@ -16,6 +16,7 @@
 #include <sysutil/sysutil.h>
 #include "ps3_disc.h"
 #include "ps3_import.h"
+#include "ps3_language.h"
 #include "ps3_rsx.h"
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_progress(const char* text, int percent);
@@ -135,6 +136,17 @@ void packs() {
         struct stat st;
         snprintf(line, sizeof line, "%s %llu\n", name.c_str(), (unsigned long long)f.size);
         if (!stat(to.c_str(), &st) || asked.find(line) != std::string::npos) continue;
+        const std::string code = language_of(name);
+        if (!code.empty()) {    // asked about once too, whatever the answer: it stays in the options menu
+            mkdir(USRDIR "/textures", 0777);
+            snprintf(say, sizeof say, "A language pack was found on the USB drive: %s\n\nInstall it and play in this language? You can change it in the options menu.", language_name(code));
+            if (ask(say, true)) {
+                if (!language_install(f.path, code)) { ask("The language pack could not be read. Download it again and copy it to the USB drive.", false); continue; }
+                language_choose(code);
+            }
+            if (FILE* o = fopen(list, "ab")) { fputs(line, o); fclose(o); }
+            continue;
+        }
         snprintf(say, sizeof say, "HD textures found on the USB drive:\n%.100s (%u MB)\n\nCopy them to the console?", name.c_str(), unsigned(f.size >> 20));
         mkdir(USRDIR "/textures", 0777);
         const bool yes = ask(say, true);

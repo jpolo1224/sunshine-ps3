@@ -111,10 +111,11 @@ edit('platform/gx/src/gx_settings.cpp',
      ('kFilterCodes[] = {0, 2, 1, 3, 4}', 'kFilterCodes[] = {0, 2}'))
 edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
 edit('src/port_include/port_settings.h', ('\tPORT_SETTINGS_PAGE_HUD,\n', '\tPORT_SETTINGS_PAGE_HUD,\n\tPORT_SETTINGS_PAGE_ONLINE,\n'),
-     ('// The menu\'s view (', 'const PortSetting* ps3_online_settings(int* count);\n// The menu\'s view ('))
+     ('// The menu\'s view (', 'const PortSetting* ps3_online_settings(int* count);\nconst PortSetting* ps3_language_settings(int* count);\n// The menu\'s view ('))
+edit('platform/misc/language.cpp', ('{ "mods/languages/", "../../mods/languages/" }', '{ "/dev_hdd0/game/SMSPS3001/USRDIR/languages/" }'))
 edit('platform/misc/port_settings.cpp',
      ('"Controls", "HUD"}', '"Controls", "HUD", "Online"}'),
-     ('    t = port_character_settings(&n);\n', '    t = ps3_online_settings(&n);\n    add(t, n);\n    t = port_character_settings(&n);\n'),
+     ('    t = port_character_settings(&n);\n', '    t = ps3_online_settings(&n);\n    add(t, n);\n    t = ps3_language_settings(&n);\n    add(t, n);\n    t = port_character_settings(&n);\n'),
      ('void build() {\n', '''const PortSetting* onPs3(const PortSetting* s) {
     static const char* const kHidden[] = {
         "graphicsPreset", "sharpen", "fsrMode", "fullscreen", "fullscreenMode",
