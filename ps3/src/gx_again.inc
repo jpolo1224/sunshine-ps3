@@ -157,7 +157,7 @@ void drawAgain(uint32_t which, uint32_t, uint32_t) {
 }
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void port_gx_again(void (*fn)(void)) {
-    if (s_recording || getPipeRedirect()) { fn(); return; }
+    if (s_recording || getPipeRedirect() || onDrawing()) { fn(); return; }  // drawing it itself: nothing to hand over
     Again* a = nullptr;
     for (Again*& p : s_agains) {
         if (!p) {
