@@ -30,7 +30,7 @@ grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_
   for f in port_shims sdk_extras rawdata rawfn_trampolines; do k=game; [ $f = rawfn_trampolines ] && k=game11; echo "$k c++ 0 $P/platform/mods/eclipse/$f.cpp mods/$f.cpp"; done
   echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"
   ls "$R"/ps3/src/*.cpp | while read -r f; do case $f in */ps3_*) k=ps3;; */gx_*) k=gx;; *) k=plat;; esac; echo "$k c++ 0 $f ps3/$(basename "$f")"; done
-  echo "ps3 c 0 $R/ps3/compat/ps3compat.c ps3/ps3compat.c"
+  echo "ps3 c 0 $R/ps3/compat/ps3compat.c ps3/ps3compat.c"; echo "ps3 c 0 $R/ps3/compat/copy.c ps3/copy.c"
 } > "$O/files"
 wc -l < "$O/files"
 # the PS3's own files keep the toolkit's 64-bit names: they do not see the game's headers
