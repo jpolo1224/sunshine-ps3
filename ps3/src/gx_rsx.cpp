@@ -31,6 +31,8 @@ extern "C" void ps3_settings_load(void);
 extern "C" void port_irq_check(void);  // lets events and more important threads in
 extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
+extern "C" int port_warp_ready(void);
+extern "C" void port_warp_request(int area, int episode);
 using namespace gxps3;
 
 namespace gx {
@@ -1536,6 +1538,19 @@ static void tellGoop() {
         unsigned(s_maps.size()), whole, s_goop.back, s_goop.refused, s_goop.has, s_goop.had, s_goop.lost, s_goop.stray, s_goop.counts, s_goop.none, s_goop.counts ? s_goop.least : 0, s_goop.most);
     s_goop = {};
 }
+// debug/tour.txt: levels to go through by itself, a line with area,episode for each, to see what memory they take
+static std::vector<std::pair<int, int>> s_tour;
+static void tourStep() {
+    static size_t at;
+    static uint32_t ready;
+    if (at > s_tour.size() || s_tour.empty()) return;
+    ready = port_warp_ready() ? ready + 1 : 0;
+    if (ready < 300) return;
+    ready = 0;
+    port_log("[tour] %u of %u: %u KB free\n", unsigned(at), unsigned(s_tour.size()), ps3_free_kb());
+    if (at < s_tour.size()) port_warp_request(s_tour[at].first, s_tour[at].second);
+    at++;
+}
 // Nothing seen may be a drawing an emulator left out while it built the shader, so in the first second of a count
 // it is much, not nothing: the game raises what stands on goop that is gone.
 extern "C" {
@@ -1899,6 +1914,7 @@ static void show(int x, int y, int w, int h) {
     present(how);
     showTexts(pw);
     s_counting = false;
+    tourStep();
     rsx_show(onDrawing() ? nullptr : port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
     putArrived();
     rsx_room();
@@ -2175,6 +2191,11 @@ int GXPC_InitAuto(float) {
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_wipe.txt", "r")) {
         unsigned n = 0;
         if (fscanf(f, "%u", &n) == 1) gx::s_wipeEvery = n;
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/tour.txt", "r")) {
+        int area, episode;
+        while (fscanf(f, "%d,%d", &area, &episode) == 2) gx::s_tour.emplace_back(area, episode);
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_stray.txt", "r")) {
