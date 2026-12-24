@@ -1,7 +1,7 @@
 <h1 align="center">Super Mario Sunshine for PlayStation 3</h1>
 
 <p align="center">
-  Isle Delfino at 60 FPS, alone or with up to eight players online
+  Isle Delfino on your PS3, alone or with up to eight players online
 </p>
 
 This is [sms-pc-port](https://github.com/chasem-dev/sms-pc-port), the PC version of Super Mario Sunshine built on its decompilation, running natively on the PlayStation 3.
@@ -9,7 +9,7 @@ This is [sms-pc-port](https://github.com/chasem-dev/sms-pc-port), the PC version
 ## Features
 
 - **The whole game, natively.** Not an emulator: the game itself, compiled for the PS3.
-- **60 or 30 FPS,** whichever you like.
+- **30 or 60 FPS.** The game aims for 30 on a PS3, with a 60 FPS option.
 - **Online co-op.** Host a game for up to eight players and share an invite code. Everyone plays in the same world, on the host's save.
 - **Super Mario Eclipse, built in.** Add a disc image of the big fan-made adventure next to Sunshine's and choose which one to play each time you start.
 - **HD.** 720p output, anti-aliasing, FXAA, texture filtering and widescreen.
