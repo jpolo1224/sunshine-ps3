@@ -318,7 +318,8 @@ static TexView s_white;
 
 // The maps of where goop is. The game makes each from the one before, so a single draw that is left out, as emulators do
 // while they compile a shader, would empty it for good: until one has come back whole, the game's own is drawn with.
-struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; };
+// One that lost more than the game cleaned in it is not kept either: the last good one is drawn with again.
+struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; uint32_t cleaned, refusals; };
 static std::unordered_map<const void*, Map> s_maps;
 static bool notYetWhole(const void* p) { auto it = s_maps.find(p); return it != s_maps.end() && !it->second.whole; }
 
@@ -1508,7 +1509,7 @@ static FpEntry& copyFp(uint32_t mode) {
 
 // ---- pixel counts: how much of each patch of goop is left. The game takes 4 off for each polygon it drew, so they are
 // added here. A count that was the same work a frame ago is answered with that frame's, which is there already.
-struct Count { uint32_t frame, triangles, when, since; };
+struct Count { uint32_t frame, triangles, when, since, nothing, kept; };  // nothing: pictures in a row; kept: the last that was something
 static Count s_counts[2][64];
 static int s_countSlot = -1;
 static uint32_t s_countFrame = ~0u, s_lastCount;
@@ -1553,15 +1554,21 @@ uint32_t pixMetricRead() {
     const bool same = before.when && before.frame + 1 == c.frame && before.triangles == c.triangles;
     c.since = same ? before.since : c.frame;
     const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
-    const uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
+    uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
     s_goop.counts++; s_goop.none += !n; s_goop.least = std::min(s_goop.least, n); s_goop.most = std::max(s_goop.most, n);
+    c.nothing = 100;
+    c.kept = 0;
     if (!n && s_countedTriangles && !port_count_believe && c.frame - c.since < 60) return s_lastCount = 1 << 20;
+    // all of it gone from one picture to the next may be a drawing that went wrong, which putBack puts right
+    c.nothing = n ? 0 : same ? before.nothing + 1 : 100;
+    c.kept = n ? n : same ? before.kept : 0;
+    if (!n && c.nothing < 8 && !port_count_believe) n = c.kept;
     return s_lastCount = n + s_countedTriangles * 4;
 }
 
 // ---- copies the game reads: the maps of where goop is, which it looks at to see what is under a foot. Each is packed
 // four to a pixel, brought to main memory, and put where the game has it when it has arrived, two frames later.
-struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; };
+struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; uint32_t cleaned; };
 static std::vector<Arriving> s_arriving;
 static uint32_t s_packed;
 static FpEntry s_packFp;
@@ -1580,7 +1587,31 @@ static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     rsx_room();
     const uint8_t* from = rsx_bring_back(s_packed, pitch, w / 4, h);
-    if (from) s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h});
+    if (!from) return;
+    s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h, it->second.cleaned});
+    it->second.cleaned = 0;
+}
+// Spots that are clean now and were not in the last good map. What fades does so by a few steps a picture.
+static uint32_t lostSpots(const Arriving& a, const std::vector<uint8_t>& last, uint32_t* left) {
+    uint32_t lost = 0;
+    *left = 0;
+    for (int y = 0; y < a.h; y++) {
+        const uint8_t* n = a.from + y * a.pitch;
+        const uint8_t* l = &last[y * a.w];
+        for (int x = 0; x < a.w; x += 8) {
+            const uint64_t was = *reinterpret_cast<const Eight*>(l + x), is = *reinterpret_cast<const Eight*>(n + x);
+            if (was == is) continue;
+            for (int i = x; i < x + 8; i++) { lost += l[i] >= 100 && n[i] + 60 < l[i]; *left += n[i] >= 100; }
+        }
+    }
+    return lost;
+}
+static void dropTexturesOf(const void* p) {
+    for (auto it = s_textures.begin(); it != s_textures.end();) {
+        if (it->first.ptr == p) { retire(it->second.data); it = s_textures.erase(it); }
+        else ++it;
+    }
+    s_serial++;
 }
 static void putBack(const Arriving& a) {
     auto it = s_maps.find(a.dest);
@@ -1588,6 +1619,25 @@ static void putBack(const Arriving& a) {
     std::vector<uint8_t>& last = it->second.last;
     const uint32_t bytes = uint32_t(a.w * a.h);
     if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); s_goop.lost++; return; }  // the game has put something there itself
+    if (last.size() == bytes) {
+        Map& m = it->second;
+        uint32_t left;
+        const uint32_t lost = lostSpots(a, last, &left);
+        if (lost > a.cleaned + 32 && m.refusals < 90) {
+            if (m.whole) {
+                static uint32_t said;
+                if (said++ < 40) port_log("[goop] picture %u: %u spots gone, %u cleaned, %u of the changed ones left, %d x %d, %.2f, %u samples: the last good map is used\n",
+                                          a.frame, lost, a.cleaned, left, s_pixW, s_pixH, double(s_scale), std::max(s_samples, 1u));
+                dropTexturesOf(a.dest);  // made from the memory as it was once
+            }
+            m.whole = false;
+            m.refusals++;
+            s_goop.refused++; s_goop.had = lost; s_goop.has = a.cleaned;
+            return;
+        }
+        m.whole = true;
+        m.refusals = 0;
+    }
     if (!it->second.whole) {
         uint32_t had = 0, has = 0;
         for (int y = 0; y < a.h; y++) {
@@ -1630,6 +1680,8 @@ static void putArrived() {
     s_arriving.resize(n);
 }
 
+static uint32_t s_wipeEvery;  // debug/goop_wipe.txt: this many pictures apart the map is emptied, as a drawing that went wrong does
+
 // The screen's rectangle in its pixels, and the whole ones it is made of
 struct Part { float x, y, w, h; int x0, y0, x1, y1; };
 static Part partOf(int x, int y, int w, int h) {
@@ -1668,6 +1720,7 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
         p.x = float(p.x0); p.w = float(p.x1 - p.x0);
         p.y = float(p.y0); p.h = float(p.y1 - p.y0);
     }
+    if (ofGoop && s_wipeEvery && g_displayFrames % s_wipeEvery == 0) clearRect(p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0, 0xFF000000, 0, 0x70);
     const uint32_t pitch = (ow * 4 + 63) & ~63u;
     s_serial++;
     Copy& c = s_copies[g.copyDest];
@@ -2010,12 +2063,20 @@ void GXPC_HudPieceEnd(void) { drawingCall([](uint32_t, uint32_t, uint32_t) { now
 }
 
 extern "C" {
+// A map is about to be drawn: how many spots the game may clean in it
+static void nowGoopCleaned(const void* map, uint32_t spots) {
+    auto it = gx::s_maps.find(map);
+    if (it != gx::s_maps.end()) it->second.cleaned = std::min(it->second.cleaned + std::min(spots, 1u << 24), 1u << 24);
+}
+void port_goop_cleaned(const void* map, unsigned spots) {
+    gx::drawingCall([](uint32_t a, uint32_t b, uint32_t) { nowGoopCleaned(reinterpret_cast<const void*>(uintptr_t(a)), b); }, uint32_t(uintptr_t(map)), spots);
+}
 static void nowSetNativeCopy(const void* dest, int w, int h) {
     for (auto it = gx::s_maps.begin(); it != gx::s_maps.end();) {  // those of a stage that has been left
         if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
         else ++it;
     }
-    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false};
+    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false, 0, 0};
 }
 void GXPC_SetNativeCopy(const void* dest, int w, int h) {
     gx::drawingCall([](uint32_t a, uint32_t b, uint32_t c) { nowSetNativeCopy(reinterpret_cast<const void*>(uintptr_t(a)), int(b), int(c)); }, uint32_t(uintptr_t(dest)), uint32_t(w), uint32_t(h));
@@ -2025,6 +2086,11 @@ int GXPC_InitAuto(float) {
     gx::resetState();
     if (!gx::start()) { port_log("[gx] the RSX could not be set up\n"); return 0; }
     gx::s_ready = true;
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_wipe.txt", "r")) {
+        unsigned n = 0;
+        if (fscanf(f, "%u", &n) == 1) gx::s_wipeEvery = n;
+        fclose(f);
+    }
     gx::drawingStart();
     gx::s_hd.resize(size_t(packs_open("/dev_hdd0/game/SMSPS3001/USRDIR/textures")));
     port_log("[gx] ready, %u KB free, %u KB of graphics memory\n", ps3_free_kb(), rsx_left() >> 10);

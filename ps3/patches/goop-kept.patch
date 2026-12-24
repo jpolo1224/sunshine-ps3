@@ -1,0 +1,38 @@
+Reason: port: the drawing knows how much the game cleans, and puts back goop that goes without that
+--- a/src/Map/PollutionCount.cpp	2026-12-24 14:52:20
++++ b/src/Map/PollutionCount.cpp	2026-12-24 14:52:20
+@@ -682,6 +682,9 @@
+ // over a pos fork, and a tex-stamp binder. texSize[2] is the documented
+ // last-8-bytes carrier (frame-gaps.md); it names the width/height pair the
+ // inlined draw path consumes.
++#ifdef TARGET_PC
++extern "C" void port_goop_cleaned(const void* map, unsigned spots);  // ps3/src/gx_rsx.cpp
++#endif
+ void TPollutionCounterLayer::countTexDegree(int layer_index)
+ {
+ 	u32 texSize[2];
+@@ -698,6 +701,24 @@
+ 	}
+ 
+ 	ReInitializeGX();
++#ifdef TARGET_PC
++	{
++		const ResTIMG* map = mLayers[layer_index]->getPollutionImage();
++		u32 spots = mJointObjStampTaskNum || mModelStampTaskNum ? 1 << 24 : 0;
++		for (int i = 0; i < mTexStampNum; ++i) {
++			if (mTexStamps[i].mStampType != 0)
++				continue;
++			for (int k = 0; k < mTexStamps[i].mTaskNum; ++k) {
++				const TPollutionLayerTaskInfo& task = mTexStamps[i].mTaskQueue[k];
++				u32 size = task.mSize + 2;
++				if (task.mLayerIdx == layer_index)
++					spots += size < 4096 ? size * size : 1 << 24;
++			}
++		}
++		if (spots)
++			port_goop_cleaned((const u8*)map + map->imageDataOffset, spots);
++	}
++#endif
+ 	drawJointObjStamp(layer_index);
+ 	drawTexStamp(layer_index);
+ 	drawRevivalTexStamp(layer_index);
