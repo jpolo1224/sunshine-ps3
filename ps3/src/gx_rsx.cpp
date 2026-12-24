@@ -16,6 +16,7 @@
 #include "gx_text.h"
 #include "ps3_packs.h"
 #include "ps3_time.h"
+#include "gx_thread.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
 #ifdef __ALTIVEC__
@@ -662,6 +663,7 @@ bool hiresHasPack() { return !s_hd.empty(); }
 bool hiresActive() { return s_hdOn && !s_hd.empty(); }
 void hiresSetActive(bool on) {
     if (on == s_hdOn) return;
+    gameSync();
     flushBatch();
     s_hdOn = on;
     s_hdFull = false;
@@ -1415,7 +1417,7 @@ static uint32_t s_countFrame = ~0u, s_lastCount;
 // it is much, not nothing: the game raises what stands on goop that is gone.
 extern "C" {
 int port_count_believe;
-void port_count_wait(int ms) { while (ms-- > 0) { port_irq_check(); usleep(1000); } }
+void port_count_wait(int ms) { while (ms-- > 0) { if (!gx::onDrawing()) port_irq_check(); usleep(1000); } }
 }
 
 void pixMetricClear() {
@@ -1669,7 +1671,7 @@ static void show(int x, int y, int w, int h) {
     present(how);
     showTexts(pw);
     s_counting = false;
-    rsx_show(port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
+    rsx_show(onDrawing() ? nullptr : port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
     putArrived();
     rsx_room();
     fixedState();
@@ -1721,7 +1723,6 @@ void executeCopy(uint32_t ctrl) {
     freeOld(false);
     if (!s_hd.empty()) takeHd();
     countFrame();
-    if (g_displayFrames == 3) ps3_settings_load();
 }
 
 static bool start() {
@@ -1787,6 +1788,7 @@ static bool multisample(uint32_t samples) {
 static bool pictureSize(float wideNow, float scale, uint32_t samples) {
     const int w = int(lroundf(EFB_W * wideNow * scale)), h = int(lroundf(EFB_H * scale));
     if (w * 4 > EFB_PITCH || h > EFB_LINES || wideNow < 1.0f || scale < 1.0f) return false;
+    gameSync();
     flushBatch();
     if (s_ready && !multisample(samples)) return false;
     s_texChanged = true;
@@ -1814,6 +1816,7 @@ int rendererMaxSamples() { return 4; }
 float textureMaxAniso() { return 16.0f; }
 float textureAniso() { return s_aniso; }
 void textureResetSamplers(float v) {
+    gameSync();
     flushBatch();
     s_aniso = v;
     s_texChanged = true;
@@ -1821,13 +1824,14 @@ void textureResetSamplers(float v) {
 void rendererEfbSize(int* w, int* h) { *w = s_pixW; *h = s_pixH; }
 bool rendererHudEdges() { return s_hudWanted; }
 void rendererSetHudEdges(bool on) {
+    gameSync();
     flushBatch();
     s_hudWanted = on;
     s_hudEdges = on && wide();
     hudOver();
 }
 PostSettings postSettings() { return s_post; }
-void postApply(const PostSettings& p) { s_post = p; }
+void postApply(const PostSettings& p) { gameSync(); s_post = p; }
 
 // The piece of the HUD that is being drawn: its outermost part that is not as wide as the screen
 static void hudReanchor() {
@@ -1844,59 +1848,71 @@ static std::vector<bool> s_pieceInHud;
 using namespace gx;
 extern "C" {
 float GXPC_GetWidescreen(void) { return s_wide; }
-void GXPC_SetStretch2D(int on) {
+static void nowSetStretch2D(int on) {
     if (!wide() || s_stretch2D == (on != 0)) return;
     flushBatch();
     s_stretch2D = on != 0;
 }
-void GXPC_SetWide2D(int on) {
+static void nowSetWide2D(int on) {
     if (!wide() || s_wide2D == (on != 0)) return;
     flushBatch();
     s_wide2D = on != 0;
 }
-void GXPC_SetHud(int on) {
+static void nowSetHud(int on) {
     if (!s_hudEdges || s_hud == (on != 0)) return;
     flushBatch();
     hudOver();
     s_hud = on != 0;
 }
-void GXPC_HudPaneBegin(float x1, float x2) {
+static void nowHudPaneBegin(float x1, float x2) {
     if (!s_hud) return;
     s_hudPanes.push_back(HudPane{std::min(x1, x2), std::max(x1, x2)});
     hudReanchor();
 }
-void GXPC_HudPaneEnd(void) {
+static void nowHudPaneEnd(void) {
     if (!s_hud || s_hudPanes.empty()) return;
     s_hudPanes.pop_back();
     hudReanchor();
 }
-void GXPC_HudPieceBegin(float x1, float x2) {
+static void nowHudPieceBegin(float x1, float x2) {
     if (!s_hudEdges) return;
     s_pieceInHud.push_back(s_hud);
-    GXPC_SetHud(1);
-    GXPC_HudPaneBegin(x1, x2);
+    nowSetHud(1);
+    nowHudPaneBegin(x1, x2);
 }
-void GXPC_HudPieceEnd(void) {
+static void nowHudPieceEnd(void) {
     if (!s_hudEdges || s_pieceInHud.empty()) return;
-    GXPC_HudPaneEnd();
-    if (!s_pieceInHud.back()) GXPC_SetHud(0);
+    nowHudPaneEnd();
+    if (!s_pieceInHud.back()) nowSetHud(0);
     s_pieceInHud.pop_back();
 }
+static float asFloat(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
+void GXPC_SetStretch2D(int on) { drawingCall([](uint32_t a, uint32_t, uint32_t) { nowSetStretch2D(int(a)); }, uint32_t(on)); }
+void GXPC_SetWide2D(int on) { drawingCall([](uint32_t a, uint32_t, uint32_t) { nowSetWide2D(int(a)); }, uint32_t(on)); }
+void GXPC_SetHud(int on) { drawingCall([](uint32_t a, uint32_t, uint32_t) { nowSetHud(int(a)); }, uint32_t(on)); }
+void GXPC_HudPaneBegin(float x1, float x2) { drawingCall([](uint32_t a, uint32_t b, uint32_t) { nowHudPaneBegin(asFloat(a), asFloat(b)); }, bits(x1), bits(x2)); }
+void GXPC_HudPaneEnd(void) { drawingCall([](uint32_t, uint32_t, uint32_t) { nowHudPaneEnd(); }); }
+void GXPC_HudPieceBegin(float x1, float x2) { drawingCall([](uint32_t a, uint32_t b, uint32_t) { nowHudPieceBegin(asFloat(a), asFloat(b)); }, bits(x1), bits(x2)); }
+void GXPC_HudPieceEnd(void) { drawingCall([](uint32_t, uint32_t, uint32_t) { nowHudPieceEnd(); }); }
 }
 
 extern "C" {
-void GXPC_SetNativeCopy(const void* dest, int w, int h) {
+static void nowSetNativeCopy(const void* dest, int w, int h) {
     for (auto it = gx::s_maps.begin(); it != gx::s_maps.end();) {  // those of a stage that has been left
         if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
         else ++it;
     }
     if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false};
 }
+void GXPC_SetNativeCopy(const void* dest, int w, int h) {
+    gx::drawingCall([](uint32_t a, uint32_t b, uint32_t c) { nowSetNativeCopy(reinterpret_cast<const void*>(uintptr_t(a)), int(b), int(c)); }, uint32_t(uintptr_t(dest)), uint32_t(w), uint32_t(h));
+}
 int GXPC_InitAuto(float) {
     if (gx::s_ready) return 1;
     gx::resetState();
     if (!gx::start()) { port_log("[gx] the RSX could not be set up\n"); return 0; }
     gx::s_ready = true;
+    gx::drawingStart();
     gx::s_hd.resize(size_t(packs_open("/dev_hdd0/game/SMSPS3001/USRDIR/textures")));
     port_log("[gx] ready, %u KB free, %u KB of graphics memory\n", ps3_free_kb(), rsx_left() >> 10);
     return 1;
@@ -1933,6 +1949,7 @@ void GXPC_PrefetchResource(const void* ptr, uint32_t size, const char* name) {
 int GXPC_StageReady(void) {
     using namespace gx;
     if (s_hd.empty()) return 1;
+    gameSync();
     askWanted();
     if (!s_loading && !s_waiting) return 1;
     const uint32_t frames = g_displayFrames - s_stageFrame;

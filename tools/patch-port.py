@@ -118,6 +118,15 @@ void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
     if (uint32_t(addr) + count <= XF_MEM_WORDS) { writeXFat(addr, count, reinterpret_cast<const uint8_t*>(words)); return; }
 '''),
      ('    uint32_t words[16];\n    bool be = g.arrayBigEndian[slot];\n', '    uint32_t words[16];\n    bool be = g.arrayBigEndian[slot];\n    if (be) { writeXFat(uint16_t(addr), cnt, src); return; }\n'),
+     ('        } else if (op == 0x40) {\n            len = 9;\n            if (avail < len) break;\n            const uint8_t* dl', '''        } else if (op == OP_CALL) {
+            len = 17;
+            if (avail < len) break;
+            reinterpret_cast<DrawingFn>(uintptr_t(be32(p + 1)))(be32(p + 5), be32(p + 9), be32(p + 13));
+        } else if (op == 0x40) {
+            len = 9;
+            if (avail < len) break;
+            const uint8_t* dl'''),
+     ('        else if (op == 0x40) len = 9;\n', '        else if (op == 0x40) len = 9;\n        else if (op == OP_CALL) len = 17;\n'),
      ('''            uint32_t words[64];
             uint16_t addr = uint16_t(hdr & 0xFFFF);
             for (uint32_t i = 0; i < cnt;) {
@@ -126,24 +135,76 @@ void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
                 writeXF(uint16_t(addr + i), m, words);
                 i += m;
             }
-''', '            writeXFat(uint16_t(hdr & 0xFFFF), cnt, p + 5);\n'),
-     ('static void pipeRun() {\n', '''static void pipeRun() {
-    const uint8_t op = s_pipeBuf[0];
-    if (s_pipeLen == 1) {
-        const uint32_t n = op == 0x61 || op == 0x10 || op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 ? 5 : op == 0x08 ? 6 : op == 0x40 ? 9 : op >= 0x80 && op < 0xC0 ? 3 : 0;
-        if (n) { s_pipeNeed = n; pipeFastUpdate(); return; }
-    } else if (s_pipeLen == 5 && op == 0x10) {
-        s_pipeNeed = 5 + ((be32(s_pipeBuf + 1) >> 16) + 1) * 4;
-        pipeFastUpdate();
-        return;
-    } else if (s_pipeLen == 5 && op == 0x61) {
-        writeBP(be32(s_pipeBuf + 1));
-        s_pipeLen = 0;
-        s_pipeNeed = 1;
-        pipeFastUpdate();
-        return;
-    }
-'''))
+''', '            writeXFat(uint16_t(hdr & 0xFFFF), cnt, p + 5);\n'))
+# The drawing has a thread of its own: see ps3/src/gx_pipe.inc
+cut('platform/gx/src/gx_fifo.cpp', '// ------------------------------------------------------------------ write-gather pipe', '// ------------------------------------------------------------------ C entry points',
+    open(os.path.dirname(os.path.abspath(__file__)) + '/../ps3/src/gx_pipe.inc', encoding='utf-8').read())
+edit('platform/gx/src/gx_fifo.cpp', ('#include "ps3_time.h"\nnamespace gx {', '#include "ps3_time.h"\n#include "gx_thread.h"\nnamespace gx {'),
+     ('extern "C" {\n\nvoid GXPC_SetMemoryWindow', '#define s_pipeLen GXPC_PipeLen\nextern "C" {\n\nvoid GXPC_SetMemoryWindow'))
+p = P + '/platform/gx/src/gx_api.cpp'; s = open(p, encoding='utf-8').read()
+def swap(a, b, n=1):
+    global s
+    if s.count(a) != n: sys.exit('gx_api.cpp: %d matches, not %d, for: %s' % (s.count(a), n, a[:90]))
+    s = s.replace(a, b)
+swap('#include "sms_gx/gx_pc.h"\n', '#include "sms_gx/gx_pc.h"\n#include "gx_thread.h"\nextern "C" void ps3_settings_load(void);\n')
+swap('    writeBP(v);\n', '    gameBP(v);\n'); swap('    writeCP(reg, v);\n', '    gameCP(reg, v);\n'); swap('    writeXF(addr, n, w);\n', '    gameXF(addr, n, w);\n')
+swap('    resetState();\n', '    gameReset();\n')
+swap('void GXFlush(void) { flushBatch(); }', 'void GXFlush(void) { gameFlush(); }')
+swap('    apiBP(BP_PE_TOKEN_INT, 0x480000 | token);  // writes 0x48 with token\n    apiBP(BP_PE_TOKEN, token);\n',
+     '    apiBP(BP_PE_TOKEN, token);\n    gGame.drawSyncToken = token;\n    if (!s_recording && drawSyncCallback) drawSyncCallback(token);\n')
+swap('void GXWaitDrawDone(void) { flushBatch(); }', 'void GXWaitDrawDone(void) { gameSync(true); }')
+swap('void GXDrawDone(void) {\n    flushBatch();\n', 'void GXDrawDone(void) {\n    gameSync(true);\n')
+swap('void GXBeginDisplayList(void* list, u32 size) {\n    flushBatch();\n', 'void GXBeginDisplayList(void* list, u32 size) {\n')
+swap('void GXCallDisplayList(void* list, u32 nbytes) {\n', 'static void drawList(uint32_t list, uint32_t n, uint32_t) { callDisplayList(reinterpret_cast<const uint8_t*>(uintptr_t(list)), n); }\nvoid GXCallDisplayList(void* list, u32 nbytes) {\n')
+swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes));\n')
+# a list may have changed them since: always sent, as the SDK does
+swap('    if (lo != g.cpVcdLo) apiCP', '    apiCP'); swap('    if (hi != g.cpVcdHi) apiCP', '    apiCP')
+for c in 'ABC': swap('    if (%s != g.cpVat%s[fmt]) apiCP' % (c, c), '    apiCP')
+swap('void GXSetArray(GXAttr attr, const void* base, u8 stride) {\n', '''static void setArray(uint32_t slot, uint32_t base, uint32_t stride) {
+    const uint8_t* const b = reinterpret_cast<const uint8_t*>(uintptr_t(base));
+    if (g.arrayBase[slot] == b && g.arrayStride[slot] == stride && g.arrayBigEndian[slot]) return;
+    g.arrayBase[slot] = b;
+    g.arrayStride[slot] = stride;
+    g.arrayBigEndian[slot] = true;
+    g_arrayGen++;
+}
+void GXSetArray(GXAttr attr, const void* base, u8 stride) {
+''')
+swap('''    g.arrayBase[slot] = static_cast<const uint8_t*>(base);
+    g.arrayStride[slot] = stride;
+    g.arrayBigEndian[slot] = g_defaultArrayBE || isBigEndianData(base);
+    g_arrayGen++;
+''', '    drawingCall(setArray, uint32_t(slot), uint32_t(uintptr_t(base)), stride);\n')
+swap('static void doCopy(', 'static void setCopyDest(uint32_t to, uint32_t, uint32_t) { g.copyDest = reinterpret_cast<void*>(uintptr_t(to)); }\nstatic void doCopy(')
+swap('    if (!s_recording) g.copyDest = dest;', '    if (!s_recording) drawingCall(setCopyDest, uint32_t(uintptr_t(dest)));')
+swap('void GXCopyDisp(void* dest, GXBool clear) { doCopy(dest, clear, true); }', '''void GXCopyDisp(void* dest, GXBool clear) {
+    doCopy(dest, clear, true);
+    if (gamePicture() == 3) { gameSync(); ps3_settings_load(); }
+}''')
+swap('void GXLoadTexObjPreLoaded(', 'static void setImage(uint32_t map, uint32_t image, uint32_t) { g.texImage[map] = reinterpret_cast<const uint8_t*>(uintptr_t(image)); }\nvoid GXLoadTexObjPreLoaded(')
+swap('g.texImage[map] = static_cast<const uint8_t*>(static_cast<const void*>(t->image));', 'drawingCall(setImage, uint32_t(map), uint32_t(uintptr_t(static_cast<const void*>(t->image))));')
+swap('void GXLoadTlut(', '''static void loadTlut(uint32_t off, uint32_t from, uint32_t bytes) {
+    onStateChange();
+    memcpy(g.tlutMem + off, reinterpret_cast<const void*>(uintptr_t(from)), bytes);
+}
+void GXLoadTlut(''')
+swap('    onStateChange();\n    if (t->data) memcpy(g.tlutMem + off, t->data, bytes);\n', '    if (t->data) drawingCall(loadTlut, off, uint32_t(uintptr_t(static_cast<const void*>(t->data))), bytes);\n')
+swap('void GXInvalidateTexRegion(GXTexRegion*) { textureInvalidateAll(); }\nvoid GXInvalidateTexAll(void) {\n    flushBatch();\n    textureInvalidateAll();\n}',
+     'static void invalidateTextures(uint32_t, uint32_t, uint32_t) { flushBatch(); textureInvalidateAll(); }\nvoid GXInvalidateTexRegion(GXTexRegion*) { drawingCall(invalidateTextures); }\nvoid GXInvalidateTexAll(void) { drawingCall(invalidateTextures); }')
+swap('void GXSetTexCoordScaleManually(', 'static void setManual(uint32_t coord, uint32_t on, uint32_t) { onStateChange(); g.tcManual[coord] = on != 0; }\nvoid GXSetTexCoordScaleManually(')
+swap('    g.tcManual[coord] = enable != 0;\n    if (enable) {', '    drawingCall(setManual, coord, enable != 0);\n    if (enable) {')
+swap('    u32 n = pixMetricRead();', '    gameSync();\n    u32 n = pixMetricRead();')
+swap('void GXClearPixMetric(void) { pixMetricClear(); }', 'static void clearMetric(uint32_t, uint32_t, uint32_t) { pixMetricClear(); }\nvoid GXClearPixMetric(void) { drawingCall(clearMetric); }')
+# every other look at the settings is at the game's own
+DRAWING = ('static void setArray(', 'static void setCopyDest(', 'static void setImage(', 'static void loadTlut(', 'static void setManual(')
+done, inside = [], False
+for line in s.split('\n'):
+    if line.startswith(DRAWING): inside = not line.endswith('}'); done.append(line); continue
+    if inside: inside = line != '}'; done.append(line); continue
+    done.append(re.sub(r'(?<![\w.>])g\.(?=[a-z])', 'gGame.', line))
+s = '\n'.join(done)
+if re.search(r'\bflushBatch\(\);', re.sub(r'static void invalidateTextures.*', '', s)): sys.exit('gx_api.cpp: a flushBatch is left')
+open(p, 'w', encoding='utf-8').write(s)
 # A waiting thread shares its processor with the one it waits for: it asks for the least of it
 edit('platform/os/os_thread.cpp', ('"or 27,27,27"', '"or 31,31,31"'),
      ('	const u64 until = spin_clock_ns() + kSpinNs;\n', '''	struct Low {

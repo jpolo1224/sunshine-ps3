@@ -296,22 +296,23 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
     rsxSetSurface(s_ctx, &s);
     rsxSetAntialiasingControl(s_ctx, samples ? 1 : 0, 0, 0, 0xFFFF);
 }
-uint64_t gTimeSpent[T_COUNT], gTimeAt = time_base();
-int gTimeNow;
+uint64_t gTimeSpent[T_COUNT], gTimeAt[2] = {time_base(), time_base()};
+int gTimeNow[2] = {T_GAME, T_REST};
 uint32_t gTimeChecked;
 void time_picture() {
-    static const char* const kNames[T_COUNT] = {"game", "lists", "draw", "textures", "checks", "copies", "events", "disc", "screen", "idle"};
+    static const char* const kNames[T_COUNT] = {"game", "waiting for the drawing", "events", "disc", "idle", "| drawing: resting", "commands", "lists", "draw", "textures", "checks", "copies", "screen"};
     static uint64_t last[T_COUNT], sum[T_COUNT], bad[T_COUNT], worst;
     static uint32_t pictures, over, twice, checked, badChecked;
     static const double ms = 1000.0 / double(sysGetTimebaseFrequency());
-    time_to(gTimeNow);
-    uint64_t now[T_COUNT], work = 0;
-    for (int i = 0; i < T_COUNT; i++) { now[i] = gTimeSpent[i] - last[i]; last[i] = gTimeSpent[i]; sum[i] += now[i]; if (i < T_SCREEN) work += now[i]; }
+    time_to(gTimeNow[1]);
+    uint64_t now[T_COUNT], work = 0, drawing = 0;
+    for (int i = 0; i < T_COUNT; i++) { now[i] = gTimeSpent[i] - last[i]; last[i] = gTimeSpent[i]; sum[i] += now[i]; if (i == T_GAME || i == T_EVENTS || i == T_DISC) work += now[i]; else if (i > T_REST && i < T_SCREEN) drawing += now[i]; }
+    if (drawing > work) work = drawing;
     if (work > worst) { worst = work; memcpy(bad, now, sizeof bad); badChecked = gTimeChecked; }
     over += work * ms > 16.6; twice += work * ms > 33.3;
     checked += gTimeChecked >> 10; gTimeChecked = 0;
     if (++pictures < 600) return;
-    char line[256]; int n = 0;
+    char line[400]; int n = 0;
     for (int i = 0; i < T_COUNT; i++) n += snprintf(line + n, sizeof line - n, "%s %.1f%s", kNames[i], double(sum[i]) * ms / pictures, i + 1 < T_COUNT ? ", " : "");
     port_log("[time] %u pictures, %u took over 16.6 ms, %u over 33.3; ms each: %s; %u KB checked\n", pictures, over, twice, line, checked / pictures);
     n = 0;
