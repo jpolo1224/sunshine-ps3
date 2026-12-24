@@ -62,6 +62,16 @@ The codes are the same kind the PC version uses. Playing together with PC is new
 
 The first visit to each area takes longer while its textures are converted. You can turn them off in the graphics settings.
 
+## Languages
+
+The game is in English. German, French, Spanish, Italian, Polish and Brazilian Portuguese come as language packs made by the sms-pc-port project:
+
+1. Download the pack for your language, such as `sms-language-fr-1.3.0.zip` for French, from [its releases page](https://github.com/chasem-dev/sms-hd-texture-extras/releases/tag/languages-v1.3.0).
+2. Put the zip, as it is, in a folder named `sunshine` on a USB drive.
+3. Start the game with the drive plugged in and choose **Yes** when it asks.
+
+You can switch languages under **Settings > Gameplay > Language**. The change takes effect the next time you start the game.
+
 ## Controls
 
 | Button | Action |

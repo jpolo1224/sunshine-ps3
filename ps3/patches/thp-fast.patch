@@ -1,0 +1,61 @@
+Reason: PS3: movies decode with a table for their codes and four numbers at a time (ps3/src/ps3_thp.c)
+--- a/libs/dolphin/src/thp/THPDec.c
++++ b/libs/dolphin/src/thp/THPDec.c
+@@ -10,6 +10,9 @@
+ #include <math.h>
+ #include <string.h>
+ #include <stdint.h>
++#ifdef TARGET_PS3
++#include "ps3_thp.h"
++#endif
+ #undef OSRoundUp32B
+ #define OSRoundUp32B(x) (((uintptr_t)(x) + 31) & ~(uintptr_t)31)
+ #define LCQueueWait(n)           ((void)0)
+@@ -535,6 +538,11 @@
+ 
+ 	{
+ 		s32 YdcTab, UdcTab, VdcTab, YacTab, UacTab, VacTab;
++#ifdef TARGET_PS3
++		for (i = 0; i < 4; i++)
++			if (__THPInfo->validHuffmanTabs & (1 << i))
++				thp_table(i, (const int32_t*)__THPInfo->huffmanTabs[i].maxCode, (const int32_t*)__THPInfo->huffmanTabs[i].valPtr, __THPInfo->huffmanTabs[i].Vij);
++#endif
+ 
+ 		YdcTab = (__THPInfo->components[0].DCTableSelector << 1);
+ 		UdcTab = (__THPInfo->components[1].DCTableSelector << 1);
+@@ -901,6 +909,9 @@
+ // 32 bytes) of a strip Gwid pixels wide; yTile selects the tile row.
+ static void port_thp_idct(THPCoeff* in, u32 xPos, u32 yTile)
+ {
++#ifdef TARGET_PS3
++	thp_idct(in, Gq, Gbase + yTile * (Gwid * 4) + xPos * 4, Gwid * 4);
++#else
+ 	f32 ws[64];
+ 	f32* q = Gq;
+ 	int i;
+@@ -993,6 +1004,7 @@
+ 			out[k] = (THPSample)(v < 0 ? 0 : v > 255 ? 255 : v);
+ 		}
+ 	}
++#endif
+ }
+ 
+ void __THPInverseDCTNoYPos(THPCoeff* in, u32 xPos) { port_thp_idct(in, xPos, 0); }
+@@ -1660,6 +1672,9 @@
+ static void port_thp_block(THPFileInfo* info, THPCoeff* block, THPHuffmanTab* dc,
+                            THPHuffmanTab* ac, THPComponent* comp)
+ {
++#ifdef TARGET_PS3
++	thp_block((const uint8_t**)&info->c, (uint32_t*)&info->cnt, block, dc - info->huffmanTabs, ac - info->huffmanTabs, &comp->predDC);
++#else
+ 	s32 t, k;
+ 	memset(block, 0, 64 * sizeof(THPCoeff));
+ 	t = __THPHuffDecodeTab(info, dc);
+@@ -1678,6 +1693,7 @@
+ 			k += 15;
+ 		}
+ 	}
++#endif
+ }
+ #endif
+ 

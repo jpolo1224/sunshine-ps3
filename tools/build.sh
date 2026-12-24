@@ -14,7 +14,7 @@ for d in $SUB; do PI="$PI -I$O/patched/$d"; DI="$DI -I$D/$d"; done
 LIM="-DPS3_THREAD_STACK=262144 -DLLONG_MAX=__LONG_LONG_MAX__ -DLLONG_MIN=-__LONG_LONG_MAX__-1LL -DULLONG_MAX=__LONG_LONG_MAX__*2ULL+1ULL"
 DEF="-DGEKKO -DTARGET_PC -DVERSION_GMSE01 -DBUILD_VERSION=2 -DNDEBUG=1 -DTARGET_PS3=1"
 BASE="-O2 -g1 -mcpu=cell -mminimal-toc -fno-strict-aliasing -fwrapv -fsigned-char -ffp-contract=off -fno-stack-protector"
-export GAME="$BASE -w $SJIS -include $P/src/port_compat.h -I$P/platform/gx/port_include -I$P/platform/gx/include -I$P/src/port_include $PI $DI -I$P/src -I$P/sdk/include $DEF $LIM"
+export GAME="$BASE -w $SJIS -I$R/ps3/thp -include $P/src/port_compat.h -I$P/platform/gx/port_include -I$P/platform/gx/include -I$P/src/port_include $PI $DI -I$P/src -I$P/sdk/include $DEF $LIM"
 export PLAT="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3/src -I$P/platform -I$P/platform/gx/include -I$P/platform/mods/include -I$P/ext -I$P/sdk/include -I$P/src -I$P/src/port_include $DI -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF -DSMS_AUDIO_DSP_HLE=1 $LIM"
 export GX="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3/src -I$P/platform/gx/include -I$P/platform/gx/src -I$P/platform/gx/port_include -I$P/src/port_include -I$D/include -I$D/libs/dolphin/include -I$P/src -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF $LIM"
 export PS3="$BASE -w -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3/src -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $LIM"
@@ -28,7 +28,7 @@ grep -oE 'src/[a-z_]+\.cpp' platform/gx/CMakeLists.txt | sort -u | grep -vE 'gl_
   for f in Base Geometry Light Pixel Tev Transform; do echo "gd c 0 $D/libs/dolphin/src/gd/GD$f.c gd/GD$f.c"; done
   for f in THPDec THPAudio; do echo "game c 0 $O/patched/libs/dolphin/src/thp/$f.c thp/$f.c"; done
   for f in port_shims sdk_extras rawdata rawfn_trampolines; do k=game; [ $f = rawfn_trampolines ] && k=game11; echo "$k c++ 0 $P/platform/mods/eclipse/$f.cpp mods/$f.cpp"; done
-  echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"; echo "ps3 c 0 $R/ps3/src/fp_tidy.c ps3/fp_tidy.c"
+  echo "ps3 c 0 $R/ps3/src/ps3_files.c ps3/ps3_files.c"; echo "ps3 c 0 $R/ps3/src/fp_tidy.c ps3/fp_tidy.c"; echo "ps3 c 0 $R/ps3/src/ps3_thp.c ps3/ps3_thp.c"
   ls "$R"/ps3/src/*.cpp | while read -r f; do case $f in */ps3_*) k=ps3;; */gx_*) k=gx;; *) k=plat;; esac; echo "$k c++ 0 $f ps3/$(basename "$f")"; done
   echo "ps3 c 0 $R/ps3/compat/ps3compat.c ps3/ps3compat.c"; echo "ps3 c 0 $R/ps3/compat/copy.c ps3/copy.c"
 } > "$O/files"
