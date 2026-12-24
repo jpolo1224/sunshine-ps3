@@ -121,7 +121,8 @@ void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
      ('        } else if (op == 0x40) {\n            len = 9;\n            if (avail < len) break;\n            const uint8_t* dl', '''        } else if (op == OP_CALL) {
             len = 17;
             if (avail < len) break;
-            reinterpret_cast<DrawingFn>(uintptr_t(be32(p + 1)))(be32(p + 5), be32(p + 9), be32(p + 13));
+            const uint32_t fn = be32(p + 1), a = be32(p + 5), b = be32(p + 9), c = be32(p + 13);
+            reinterpret_cast<DrawingFn>(uintptr_t(fn))(a, b, c);
         } else if (op == 0x40) {
             len = 9;
             if (avail < len) break;
@@ -140,13 +141,13 @@ void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
 cut('platform/gx/src/gx_fifo.cpp', '// ------------------------------------------------------------------ write-gather pipe', '// ------------------------------------------------------------------ C entry points',
     open(os.path.dirname(os.path.abspath(__file__)) + '/../ps3/src/gx_pipe.inc', encoding='utf-8').read())
 edit('platform/gx/src/gx_fifo.cpp', ('#include "ps3_time.h"\nnamespace gx {', '#include "ps3_time.h"\n#include "gx_thread.h"\nnamespace gx {'),
-     ('extern "C" {\n\nvoid GXPC_SetMemoryWindow', '#define s_pipeLen GXPC_PipeLen\nextern "C" {\n\nvoid GXPC_SetMemoryWindow'))
+     ('extern "C" {\n\nvoid GXPC_SetMemoryWindow', 'extern "C" {\n\nvoid GXPC_SetMemoryWindow'))
 p = P + '/platform/gx/src/gx_api.cpp'; s = open(p, encoding='utf-8').read()
 def swap(a, b, n=1):
     global s
     if s.count(a) != n: sys.exit('gx_api.cpp: %d matches, not %d, for: %s' % (s.count(a), n, a[:90]))
     s = s.replace(a, b)
-swap('#include "sms_gx/gx_pc.h"\n', '#include "sms_gx/gx_pc.h"\n#include "gx_thread.h"\nextern "C" void ps3_settings_load(void);\n')
+swap('#include "sms_gx/gx_pc.h"\n', '#include "sms_gx/gx_pc.h"\n#include "gx_game.h"\nextern "C" void ps3_settings_load(void);\n')
 swap('    writeBP(v);\n', '    gameBP(v);\n'); swap('    writeCP(reg, v);\n', '    gameCP(reg, v);\n'); swap('    writeXF(addr, n, w);\n', '    gameXF(addr, n, w);\n')
 swap('    resetState();\n', '    gameReset();\n')
 swap('void GXFlush(void) { flushBatch(); }', 'void GXFlush(void) { gameFlush(); }')
@@ -156,10 +157,17 @@ swap('void GXWaitDrawDone(void) { flushBatch(); }', 'void GXWaitDrawDone(void) {
 swap('void GXDrawDone(void) {\n    flushBatch();\n', 'void GXDrawDone(void) {\n    gameSync(true);\n')
 swap('void GXBeginDisplayList(void* list, u32 size) {\n    flushBatch();\n', 'void GXBeginDisplayList(void* list, u32 size) {\n')
 swap('void GXCallDisplayList(void* list, u32 nbytes) {\n', 'static void drawList(uint32_t list, uint32_t n, uint32_t) { callDisplayList(reinterpret_cast<const uint8_t*>(uintptr_t(list)), n); }\nvoid GXCallDisplayList(void* list, u32 nbytes) {\n')
-swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes));\n')
+swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    if (g_formats) gameFormats();\n    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes));\n')
 # a list may have changed them since: always sent, as the SDK does
-swap('    if (lo != g.cpVcdLo) apiCP', '    apiCP'); swap('    if (hi != g.cpVcdHi) apiCP', '    apiCP')
-for c in 'ABC': swap('    if (%s != g.cpVat%s[fmt]) apiCP' % (c, c), '    apiCP')
+swap('    if (lo != g.cpVcdLo) apiCP(CP_VCD_LO, lo);\n    if (hi != g.cpVcdHi) apiCP(CP_VCD_HI, hi);\n',
+     '    if (s_recording) { apiCP(CP_VCD_LO, lo); apiCP(CP_VCD_HI, hi); return; }\n    g.cpVcdLo = lo; g.cpVcdHi = hi;\n    g_formats |= 0x100;\n')
+swap(''.join('    if (%s != g.cpVat%s[fmt]) apiCP(uint8_t(CP_VAT_%s + fmt), %s);\n' % (c, c, c, c) for c in 'ABC'),
+     '    if (s_recording) { ' + ' '.join('apiCP(uint8_t(CP_VAT_%s + fmt), %s);' % (c, c) for c in 'ABC') + ' return; }\n' +
+     '    g.cpVatA[fmt] = A; g.cpVatB[fmt] = B; g.cpVatC[fmt] = C;\n    g_formats |= 1u << fmt;\n')
+swap('void GXBegin(GXPrimitive type, GXVtxFmt fmt, u16 nverts) {\n', 'void GXBegin(GXPrimitive type, GXVtxFmt fmt, u16 nverts) {\n    if (g_formats && !s_recording) gameFormats();\n')
+swap('void GXBeginDisplayList(void* list, u32 size) {\n', 'void GXBeginDisplayList(void* list, u32 size) {\n    if (g_formats) gameFormats();\n')
+swap('    memcpy(w, f, n * 4);\n    apiXF(addr, n, w);\n', '    apiXF(addr, n, reinterpret_cast<const uint32_t*>(f));\n')
+swap('static void apiXFf(uint16_t addr, uint32_t n, const float* f) {\n    uint32_t w[16];\n', 'static void apiXFf(uint16_t addr, uint32_t n, const float* f) {\n')
 swap('void GXSetArray(GXAttr attr, const void* base, u8 stride) {\n', '''static void setArray(uint32_t slot, uint32_t base, uint32_t stride) {
     const uint8_t* const b = reinterpret_cast<const uint8_t*>(uintptr_t(base));
     if (g.arrayBase[slot] == b && g.arrayStride[slot] == stride && g.arrayBigEndian[slot]) return;
@@ -195,6 +203,36 @@ swap('void GXSetTexCoordScaleManually(', 'static void setManual(uint32_t coord, 
 swap('    g.tcManual[coord] = enable != 0;\n    if (enable) {', '    drawingCall(setManual, coord, enable != 0);\n    if (enable) {')
 swap('    u32 n = pixMetricRead();', '    gameSync();\n    u32 n = pixMetricRead();')
 swap('void GXClearPixMetric(void) { pixMetricClear(); }', 'static void clearMetric(uint32_t, uint32_t, uint32_t) { pixMetricClear(); }\nvoid GXClearPixMetric(void) { drawingCall(clearMetric); }')
+p2 = P + '/platform/gx/include/sms_gx/gx_pc.h'; h = open(p2, encoding='utf-8').read()
+a = 'extern uint8_t* GXPC_PipeBuf;\nextern uint32_t GXPC_PipeLen, GXPC_PipeFast;\n'
+if h.count(a) != 1: sys.exit('gx_pc.h: the pipe is not as expected')
+h = h.replace(a, """extern struct GXPC_PipeState { uint8_t* buf; uint32_t len, fast, most; } GXPC_Pipe;  /* most: a command may start below it */
+#define GXPC_PipeBuf GXPC_Pipe.buf
+#define GXPC_PipeLen GXPC_Pipe.len
+#define GXPC_PipeFast GXPC_Pipe.fast
+""")
+open(p2, 'w', encoding='utf-8').write(h)
+edit('platform/gx/src/gx_fifo.cpp', ("""        uint8_t op = p[0];
+        uint32_t avail = uint32_t(end - p);
+        uint32_t len;
+""", """        uint32_t avail = uint32_t(end - p);
+        if (!(uintptr_t(p) & 7) && avail >= 8 && !s_dlRec) {  // as gx_game.h writes them
+            const uint32_t head = reinterpret_cast<const uint32_t*>(p)[0], v = reinterpret_cast<const uint32_t*>(p)[1];
+            if (head == 0x61) { writeBP(v); p += 8; continue; }
+            if (head >> 8 == 0x08) { writeCP(uint8_t(head), v); p += 8; continue; }
+            if (head == 0x10 && avail >= 12 + (v >> 16) * 4) { writeXFat(uint16_t(v), (v >> 16) + 1, p + 8); p += 12 + (v >> 16) * 4; continue; }
+            if (head == OP_CALL && avail >= 24) {
+                const uint32_t* const w = reinterpret_cast<const uint32_t*>(p);
+                const uint32_t a = w[2], b = w[3], c = w[4];
+                reinterpret_cast<DrawingFn>(uintptr_t(v))(a, b, c);
+                p += 24;
+                continue;
+            }
+        }
+        if (!(uintptr_t(p) & 3) && avail >= 4 && !*reinterpret_cast<const uint32_t*>(p)) { p += 4; continue; }
+        uint8_t op = p[0];
+        uint32_t len;
+"""))
 # every other look at the settings is at the game's own
 DRAWING = ('static void setArray(', 'static void setCopyDest(', 'static void setImage(', 'static void loadTlut(', 'static void setManual(')
 done, inside = [], False

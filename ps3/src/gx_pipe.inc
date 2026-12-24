@@ -6,8 +6,7 @@ static uint8_t* s_redirect = nullptr;
 }  // namespace gx
 // the block being written, its length and how far the inline writers may fill it (gx_pc.h)
 extern "C" {
-uint8_t* GXPC_PipeBuf = nullptr;
-uint32_t GXPC_PipeLen = 0, GXPC_PipeFast = 0;
+struct GXPC_PipeState GXPC_Pipe = {};
 void port_irq_check(void);
 void port_log(const char* fmt, ...);
 }
@@ -16,6 +15,7 @@ void port_log(const char* fmt, ...);
 #include <ppu-lv2.h>
 #include <unistd.h>
 #include "gx_thread.h"
+#include "gx_game.h"
 namespace gx {
 State gGame;
 enum : uint32_t { BLOCK = 16u << 10, FRONT = 2u << 10, BLOCKS = 48, SOME = 2u << 10 };
@@ -97,7 +97,11 @@ void drawingStart() {
 }
 
 // ---- the game's side
-static void pipeFastUpdate() { GXPC_PipeFast = s_redirect ? 0 : BLOCK; }
+extern uint32_t g_formats;
+static void pipeFastUpdate() {
+    GXPC_PipeFast = s_redirect ? 0 : BLOCK;
+    GXPC_Pipe.most = s_redirect || !GXPC_PipeBuf ? 0 : BLOCK - SOME;
+}
 static void newBlock() {
     const uint32_t at = s_put.load(std::memory_order_relaxed);
     if (at - s_got.load(std::memory_order_acquire) >= BLOCKS) {
@@ -119,15 +123,15 @@ static void submit() {
     else consumeNext();
     newBlock();
 }
-// Before a command: what there is goes over when the drawing has nothing to do, or the block is nearly full
-static inline uint8_t* command(uint32_t bytes) {
-    if (GXPC_PipeLen >= SOME && (GXPC_PipeLen + bytes > BLOCK - SOME || !s_threaded || s_work.waiting.load(std::memory_order_relaxed))) submit();
-    if (!GXPC_PipeBuf) newBlock();
-    uint8_t* const p = GXPC_PipeBuf + GXPC_PipeLen;
-    GXPC_PipeLen += bytes;
-    return p;
+// Commands start at multiples of eight bytes and are written eight at a time; the zeros between are no commands. What
+// there is goes over here when the drawing has nothing to do, and in gameRoom when the block is nearly full.
+void gameRoom() {
+    if (!GXPC_PipeBuf || GXPC_PipeLen >= BLOCK - SOME) submit();
+    while (GXPC_PipeLen & 7) GXPC_PipeBuf[GXPC_PipeLen++] = 0;
 }
-static inline void put32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
+static inline void hurry() {
+    if (GXPC_PipeLen >= SOME && (!s_threaded || s_work.waiting.load(std::memory_order_relaxed))) submit();
+}
 static bool drawn(uint32_t upTo) { return int32_t(s_got.load(std::memory_order_acquire) - upTo) >= 0; }
 void gameSync(bool events) {
     if (onDrawing()) return;
@@ -143,49 +147,29 @@ void gameSync(bool events) {
 void gameFlush() { submit(); }
 void drawingCall(DrawingFn fn, uint32_t a, uint32_t b, uint32_t c) {
     if (onDrawing()) { fn(a, b, c); return; }
-    uint8_t* const p = command(17);
-    p[0] = OP_CALL;
-    put32(p + 1, uint32_t(uintptr_t(fn)));
-    put32(p + 5, a); put32(p + 9, b); put32(p + 13, c);
+    hurry();
+    uint32_t* const p = reinterpret_cast<uint32_t*>(gameNext(24));
+    p[0] = OP_CALL; p[1] = uint32_t(uintptr_t(fn));
+    p[2] = a; p[3] = b; p[4] = c; p[5] = 0;
 }
-void gameBP(uint32_t value) {
-    uint8_t* const p = command(5);
-    p[0] = 0x61;
-    put32(p + 1, value);
-    const uint32_t reg = value >> 24;
-    uint32_t data = value & 0xFFFFFF;
-    if (reg == BP_MASK) { gGame.bpMask = data; return; }
-    if (gGame.bpMask != 0xFFFFFF) { data = (gGame.bp[reg] & ~gGame.bpMask) | (data & gGame.bpMask); gGame.bpMask = 0xFFFFFF; }
-    if (reg >= BP_TEV_REG && reg < BP_TEV_REG + 8 && (data & 0x800000)) { gGame.kreg[reg & 7] = data; return; }
-    gGame.bp[reg] = data;
+// The formats of the vertices go over when something is drawn, as in the SDK
+void gameFormats() {
+    const uint32_t d = g_formats;
+    g_formats = 0;
+    if (d & 0x100) { gameCP(CP_VCD_LO, gGame.cpVcdLo); gameCP(CP_VCD_HI, gGame.cpVcdHi); }
+    for (uint32_t i = 0; i < 8; i++)
+        if (d >> i & 1) {
+            gameCP(uint8_t(CP_VAT_A + i), gGame.cpVatA[i]);
+            gameCP(uint8_t(CP_VAT_B + i), gGame.cpVatB[i]);
+            gameCP(uint8_t(CP_VAT_C + i), gGame.cpVatC[i]);
+        }
 }
-void gameCP(uint8_t reg, uint32_t value) {
-    uint8_t* const p = command(6);
-    p[0] = 0x08; p[1] = reg;
-    put32(p + 2, value);
-    switch (reg & 0xF0) {
-    case CP_MATIDX_A: gGame.cpMatA = value; break;
-    case CP_MATIDX_B: gGame.cpMatB = value; break;
-    case CP_VCD_LO: gGame.cpVcdLo = value; break;
-    case CP_VCD_HI: gGame.cpVcdHi = value; break;
-    case CP_VAT_A: gGame.cpVatA[reg & 7] = value; break;
-    case CP_VAT_B: gGame.cpVatB[reg & 7] = value; break;
-    case CP_VAT_C: gGame.cpVatC[reg & 7] = value; break;
-    default: break;
-    }
-}
-void gameXF(uint16_t addr, uint32_t count, const uint32_t* words) {
-    uint8_t* const p = command(5 + count * 4);
-    p[0] = 0x10;
-    put32(p + 1, (count - 1) << 16 | addr);
-    memcpy(p + 5, words, count * 4);
-    if (addr >= XF_REG_BASE)
-        for (uint32_t i = 0; i < count && addr + i < XF_REG_BASE + XF_REG_COUNT; i++) gGame.xfReg[addr + i - XF_REG_BASE] = words[i];
-}
+uint32_t g_formats;
 void gameReset() {
     gameSync();
     resetState();
     gGame = g;
+    g_formats = 0;
 }
 // A picture is complete. The game may be one ahead of the screen, not more; meanwhile its other threads go on.
 static void shownNow(uint32_t, uint32_t, uint32_t) { s_shown.fetch_add(1, std::memory_order_release); }

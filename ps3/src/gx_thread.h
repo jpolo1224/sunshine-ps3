@@ -11,9 +11,6 @@ bool onDrawing();                        // whether this is the drawing's thread
 void drawingStart();
 void gameSync(bool events = false);      // until all there is has been drawn; with `events` the game's other threads go on
 void gameFlush();
-void gameBP(uint32_t value);
-void gameCP(uint8_t reg, uint32_t value);
-void gameXF(uint16_t addr, uint32_t count, const uint32_t* words);
 void gameReset();
 uint32_t gamePicture();                  // one is complete: how many so far
 }
