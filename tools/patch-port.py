@@ -147,7 +147,7 @@ def swap(a, b, n=1):
     global s
     if s.count(a) != n: sys.exit('gx_api.cpp: %d matches, not %d, for: %s' % (s.count(a), n, a[:90]))
     s = s.replace(a, b)
-swap('#include "sms_gx/gx_pc.h"\n', '#include "sms_gx/gx_pc.h"\n#include "gx_game.h"\nextern "C" void ps3_settings_load(void);\n')
+swap('#include "sms_gx/gx_pc.h"\n', '#include "sms_gx/gx_pc.h"\n#include "gx_game.h"\nextern "C" void ps3_settings_load(void);\nextern uint32_t gPartsDue;\nvoid time_parts(uint32_t pictures);\n')
 swap('    writeBP(v);\n', '    gameBP(v);\n'); swap('    writeCP(reg, v);\n', '    gameCP(reg, v);\n'); swap('    writeXF(addr, n, w);\n', '    gameXF(addr, n, w);\n')
 swap('    resetState();\n', '    gameReset();\n')
 swap('void GXFlush(void) { flushBatch(); }', 'void GXFlush(void) { gameFlush(); }')
@@ -188,6 +188,7 @@ swap('    if (!s_recording) g.copyDest = dest;', '    if (!s_recording) drawingC
 swap('void GXCopyDisp(void* dest, GXBool clear) { doCopy(dest, clear, true); }', '''void GXCopyDisp(void* dest, GXBool clear) {
     doCopy(dest, clear, true);
     if (gamePicture() == 3) { gameSync(); ps3_settings_load(); }
+    if (gPartsDue) { time_parts(gPartsDue); gPartsDue = 0; }
 }''')
 swap('void GXLoadTexObjPreLoaded(', 'static void setImage(uint32_t map, uint32_t image, uint32_t) { g.texImage[map] = reinterpret_cast<const uint8_t*>(uintptr_t(image)); }\nvoid GXLoadTexObjPreLoaded(')
 swap('g.texImage[map] = static_cast<const uint8_t*>(static_cast<const void*>(t->image));', 'drawingCall(setImage, uint32_t(map), uint32_t(uintptr_t(static_cast<const void*>(t->image))));')

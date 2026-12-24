@@ -1,0 +1,93 @@
+diff -ru a/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp b/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp
+--- a/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp	2026-12-24 09:45:18
++++ b/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp	2026-12-24 09:45:18
+@@ -416,20 +416,42 @@
+ 	return fout;
+ }
+ 
++#ifdef __PPU__
++// Its keys are whole numbers: compared as such, the frame rounded down says the same, and on the PS3 a number changed
++// into a float goes through memory, which a search did at every step.
++static inline s32 wholeFrame(f32 frame)
++{
++	static f32 last = 0.0f;
++	static s32 whole = 0;
++	if (frame != last) {
++		s32 w = (s32)frame;
++		if ((f32)w > frame)
++			w--;
++		whole = w;
++		last  = frame;
++	}
++	return whole;
++}
++#define KEY_FRAME const s32 whole = wholeFrame(frame);
++#else
++#define whole frame
++#define KEY_FRAME
++#endif
+ static f32 J3DGetKeyFrameInterpolationS(f32 frame, J3DAnmKeyTableBase* table,
+                                         s16* data)
+ {
++	KEY_FRAME
+ 	if (table->mType == 0) {
+-		if (frame < data[0]) {
++		if (whole < data[0]) {
+ 			return data[1];
+-		} else if (data[3 * (table->mMaxFrame - 1)] <= frame) {
++		} else if (data[3 * (table->mMaxFrame - 1)] <= whole) {
+ 			return data[3 * (table->mMaxFrame - 1) + 1];
+ 		} else {
+ 			// bisect
+ 			int num = table->mMaxFrame;
+ 			while (num > 1) {
+ 				int mid = num / 2;
+-				if (frame >= data[3 * mid]) {
++				if (whole >= data[3 * mid]) {
+ 					data += 3 * mid;
+ 					num -= mid;
+ 				} else {
+@@ -441,16 +463,16 @@
+ 			                                &data[3], &data[4], &data[5]);
+ 		}
+ 	} else {
+-		if (frame < data[0]) {
++		if (whole < data[0]) {
+ 			return data[1];
+-		} else if (data[4 * (table->mMaxFrame - 1)] <= frame) {
++		} else if (data[4 * (table->mMaxFrame - 1)] <= whole) {
+ 			return data[4 * (table->mMaxFrame - 1) + 1];
+ 		} else {
+ 			// bisect
+ 			int num = table->mMaxFrame;
+ 			while (num > 1) {
+ 				int mid = num / 2;
+-				if (frame >= data[4 * mid]) {
++				if (whole >= data[4 * mid]) {
+ 					data += 4 * mid;
+ 					num -= mid;
+ 				} else {
+diff -ru a/libs/JSystem/src/JDrama/JDRViewObj.cpp b/libs/JSystem/src/JDrama/JDRViewObj.cpp
+--- a/libs/JSystem/src/JDrama/JDRViewObj.cpp	2026-12-24 09:45:18
++++ b/libs/JSystem/src/JDrama/JDRViewObj.cpp	2026-12-24 09:45:18
+@@ -1,6 +1,10 @@
+ #include <JSystem/JDrama/JDRViewObj.hpp>
+ #include "port_ext.h"
+ 
++// Where the game's time goes, for the log (ps3/src/ps3_parts.cpp)
++extern "C" void* port_part_begin(void* kind, u32 cue);
++extern "C" void port_part_end(void* before);
++
+ void JDrama::TViewObj::testPerform(u32 cue, JDrama::TGraphics* graphics)
+ {
+ 	if (((cue & CUE_MOVEMENT_GATE_A) != 0) && unkC.check(CUE_MOVEMENT_GATE_A)) {
+@@ -15,7 +19,9 @@
+ 		// (ext/multiplayer: the player nearest it is "Mario" while it moves)
+ 		if (cue & CUE_MOVE)
+ 			port_ext_object_move(this, 0);
++		void* const before = port_part_begin(*(void**)this, cue);
+ 		perform(cue, graphics);
++		port_part_end(before);
+ 		if (cue & CUE_MOVE)
+ 			port_ext_object_move(this, 1);
+ 	}

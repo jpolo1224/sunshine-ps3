@@ -299,6 +299,7 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
 uint64_t gTimeSpent[T_COUNT], gTimeAt[2] = {time_base(), time_base()};
 int gTimeNow[2] = {T_GAME, T_REST};
 uint32_t gTimeChecked;
+uint32_t gPartsDue;  // the game's side writes its own line
 void time_picture() {
     static const char* const kNames[T_COUNT] = {"game", "waiting for the drawing", "events", "disc", "idle", "| drawing: resting", "commands", "lists", "draw", "textures", "checks", "copies", "screen"};
     static uint64_t last[T_COUNT], sum[T_COUNT], bad[T_COUNT], worst;
@@ -318,6 +319,7 @@ void time_picture() {
     n = 0;
     for (int i = 0; i < T_COUNT; i++) n += snprintf(line + n, sizeof line - n, "%s %.1f%s", kNames[i], double(bad[i]) * ms, i + 1 < T_COUNT ? ", " : "");
     port_log("[time] the longest, %.1f ms: %s; %u KB checked\n", double(worst) * ms, line, badChecked >> 10);
+    gPartsDue = pictures;
     memset(sum, 0, sizeof sum); worst = 0; pictures = over = twice = checked = 0;
 }
 

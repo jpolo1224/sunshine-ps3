@@ -4,6 +4,7 @@
 // SDK's own does; `g` belongs to the drawing. Calls that are no commands of the GameCube go along in the same stream.
 static uint8_t* s_redirect = nullptr;
 }  // namespace gx
+#include "sms_gx/gx_pc.h"
 // the block being written, its length and how far the inline writers may fill it (gx_pc.h)
 extern "C" {
 struct GXPC_PipeState GXPC_Pipe = {};
@@ -14,7 +15,7 @@ void port_log(const char* fmt, ...);
 #include <vector>
 #include <ppu-lv2.h>
 #include <unistd.h>
-#include "gx_thread.h"
+#include "sms_gx/gx_pc.h"
 #include "gx_game.h"
 namespace gx {
 State gGame;

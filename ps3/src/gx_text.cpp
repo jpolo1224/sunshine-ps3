@@ -1,7 +1,6 @@
 // Online play's text over the picture: news near the top ("Luigi joined"), who is playing at the right, and the names
 // over the other players. The places are those of sms-pc-port's (MIT, platform/gx/src/gx_ext_overlay.cpp); the letters
 // are Inter (SIL Open Font License 1.1), as it carries them.
-#include <pthread.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,8 +20,6 @@ namespace {
 std::mutex s_lock;
 std::string s_panel[GXPC_EXT_OVERLAY_PANELS];
 GXPCLabel s_label[GXPC_MAX_LABELS];
-pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;  // the game sets these, the drawing's thread shows them
-struct Lock { Lock() { pthread_mutex_lock(&s_lock); } ~Lock() { pthread_mutex_unlock(&s_lock); } };
 int s_labels;
 struct Kept { std::string text; int size = 0, fade = 0; } s_kept[gx::TEXTS];
 gx::TextPicture s_picture[gx::TEXTS];
@@ -119,7 +116,6 @@ void compose(gx::TextPicture& p, const std::string& text, int size, int most, bo
 
 namespace gx {
 TextPicture* textPictures(int screenW, int screenH, int pw) {
-    Lock lock;
     std::lock_guard<std::mutex> hold(s_lock);
     for (int i = 0; i < TEXTS; i++) {
         TextPicture& p = s_picture[i];
@@ -155,13 +151,11 @@ TextPicture* textPictures(int screenW, int screenH, int pw) {
 }
 
 extern "C" void GXPC_ExtOverlayLabels(const GXPCLabel* labels, int count) {
-    Lock lock;
     std::lock_guard<std::mutex> hold(s_lock);
     s_labels = labels ? std::max(0, std::min(count, GXPC_MAX_LABELS)) : 0;
     if (s_labels) memcpy(s_label, labels, sizeof(GXPCLabel) * s_labels);
 }
 extern "C" void GXPC_ExtOverlaySet(int panel, const char* text) {
-    Lock lock;
     if (panel < 0 || panel >= GXPC_EXT_OVERLAY_PANELS) return;
     std::lock_guard<std::mutex> hold(s_lock);
     if (s_panel[panel] != (text ? text : "")) s_panel[panel] = text ? text : "";
