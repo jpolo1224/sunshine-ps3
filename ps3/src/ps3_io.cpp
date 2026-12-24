@@ -70,7 +70,7 @@ void put_pad(int i) {
     const padData& d = p.data;
     put_button(i, 0, d.BTN_CROSS); put_button(i, 1, d.BTN_CIRCLE); put_button(i, 2, d.BTN_SQUARE); put_button(i, 3, d.BTN_TRIANGLE);
     put_button(i, 4, d.BTN_SELECT); put_button(i, 6, d.BTN_START); put_button(i, 7, d.BTN_L3); put_button(i, 8, d.BTN_R3);
-    put_button(i, 10, d.BTN_R1);  // L1 is left out: with R1 it makes a save state on a PC
+    put_button(i, 9, d.BTN_L1); put_button(i, 10, d.BTN_R1);
     put_button(i, 11, d.BTN_UP); put_button(i, 12, d.BTN_DOWN); put_button(i, 13, d.BTN_LEFT); put_button(i, 14, d.BTN_RIGHT);
     put_axis(i, 0, stick(d.ANA_L_H)); put_axis(i, 1, stick(d.ANA_L_V));
     put_axis(i, 2, stick(d.ANA_R_H)); put_axis(i, 3, stick(d.ANA_R_V));

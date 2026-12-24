@@ -40,6 +40,8 @@ open(p, 'w').write(s)
 # The clock: PS3 local time comes from the system, without tm_gmtoff
 edit('platform/os/os_core.cpp', ('localtime_r(&now, &lt);\n', ''), ('struct tm lt;\n', ''),
      ('(s64)now + lt.tm_gmtoff - 946684800LL', '(s64)now - 946684800LL'))
+# L1 sprays as a light press of R2 does, so Mario can run meanwhile. With R1 it made a save state on a PC
+edit('platform/pad/pad.cpp', ('{ C_SAVESTATE, combo(9, 10) }, // L1 + R1 (LB + RB)', '{ C_RSOFT, 9 },                // L1'))
 # Threads: lv2 gives every thread its own stack, already below 4 GiB
 edit('platform/os/os_thread.cpp', ('#if UINTPTR_MAX > 0xFFFFFFFFu', '#if 0 /* PS3 */', 3),
      ('__builtin_ia32_pause();\n', '__builtin_ia32_pause();\n#elif defined(__PPU__)\n\t__asm__ __volatile__("or 27,27,27");\n'))

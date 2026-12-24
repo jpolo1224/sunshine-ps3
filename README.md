@@ -82,7 +82,8 @@ You can switch languages under **Settings > Gameplay > Language**. The change ta
 | Circle | Dive, grab, talk (B) |
 | Square | Switch FLUDD's nozzle (X) |
 | Triangle | Look around (Y) |
-| R2 | Spray (R). Press lightly to spray while running |
+| R2 | Spray standing still, and aim with the left stick (R). Press lightly to spray while running |
+| L1 | Spray while running |
 | L2 | Center the camera, ground pound in the air (L) |
 | R1 | Map (Z) |
 | Start | Pause |
