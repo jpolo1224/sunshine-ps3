@@ -538,3 +538,26 @@ cut('platform/gx/src/gx_fifo.cpp', '        } else if (op == 0x61) {\n          
                           (r & 0xDC) == BP_TX_IMAGE3);
             }
 """)
+# The sound mixer without a division for every sample of every send (ps3/src/dsp_fast.inc)
+edit('platform/audio/dsp_mixer.cpp', ('int resample(Decoder& d, const Voice& v, int32_t* out, int n)\n', 'int resample_one(Decoder& d, const Voice& v, int32_t* out, int n)\n'),
+     ('void mix_slot(int32_t* bus, const int32_t* src, int n, int32_t cur, int32_t tgt, int shift)\n', 'void mix_one(int32_t* bus, const int32_t* src, int n, int32_t cur, int32_t tgt, int shift)\n'),
+     ('void render_voice(int vi, int n)\n', open(os.path.dirname(os.path.abspath(__file__)) + '/../ps3/src/dsp_fast.inc', encoding='utf-8').read() + '\nvoid render_voice(int vi, int n)\n'),
+     ('	int32_t src[kMaxN];\n	int got;\n', '	alignas(16) int32_t src[kMaxN];\n	int got;\n'),
+     ('	apply_class_gain(v, src, n);\n	g.active++;\n', '	apply_class_gain(v, src, n);\n	begin_mix(src, n);\n	g.active++;\n'),
+     ('	int32_t bus[kBuses][kMaxN];\n', '	alignas(16) int32_t bus[kBuses][kMaxN];\n'),
+     ('	for (int k = 0; k < n; k++) {\n		const int32_t gain = from + (to - from) * (k + 1) / n;\n', '	if (from == to) {\n		for (int k = 0; k < n; k++)\n			src[k] = (int32_t)(((int64_t)src[k] * to) >> 15);\n		return;\n	}\n	for (int k = 0; k < n; k++) {\n		const int32_t gain = from + (to - from) * (k + 1) / n;\n'),
+     ('		double pan = (v.amPan >> 8) / 127.0, fx = v.amFx / 65536.0;\n		double gl = cos(pan * M_PI / 2), gr = sin(pan * M_PI / 2);\n', '''		static double left[256], right[256]; // worked out once for each place
+		static bool known[256];
+		const uint32_t place = v.amPan >> 8;
+		if (!known[place]) {
+			const double pan = place / 127.0;
+			left[place]  = cos(pan * M_PI / 2);
+			right[place] = sin(pan * M_PI / 2);
+			known[place] = true;
+		}
+		const double fx = v.amFx / 65536.0, gl = left[place], gr = right[place];
+'''),
+     ('			window[k + 8] = delay[(g.fxPos[i] + k) % len];\n', '			window[k + 8] = delay[at], at = at + 1 < len ? at + 1 : 0;\n'),
+     ('		memcpy(window, g.fxHist[i], sizeof g.fxHist[i]);\n', '		memcpy(window, g.fxHist[i], sizeof g.fxHist[i]);\n		uint32_t at = g.fxPos[i] % len;\n'),
+     ('		for (int k = 0; k < n; k++)\n			delay[(g.fxPos[i] + k) % len] = (int16_t)sat16(g.bus[3 + i][k]);\n', '		uint32_t at = g.fxPos[i] % len;\n		for (int k = 0; k < n; k++)\n			delay[at] = (int16_t)sat16(g.bus[3 + i][k]), at = at + 1 < len ? at + 1 : 0;\n'),
+     ('	load_adpcm_table(adpcm_filter ? adpcm_filter : kAdpcmDefault);\n	memset(g.dec', '#ifdef __ALTIVEC__\n	check_eight();\n#endif\n	load_adpcm_table(adpcm_filter ? adpcm_filter : kAdpcmDefault);\n	memset(g.dec'))
