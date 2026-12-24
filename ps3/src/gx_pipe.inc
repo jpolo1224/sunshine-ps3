@@ -24,7 +24,7 @@ struct Block { uint8_t front[FRONT], data[BLOCK]; };  // `front`: room for the h
 alignas(128) static Block s_blocks[BLOCKS];
 static uint32_t s_sizes[BLOCKS];
 static std::atomic<uint32_t> s_put{0}, s_got{0}, s_shown{0};
-static uint32_t s_sent;
+uint32_t g_pictures;
 static bool s_threaded;
 static pthread_t s_thread;
 
@@ -177,8 +177,8 @@ static void shownNow(uint32_t, uint32_t, uint32_t) { s_shown.fetch_add(1, std::m
 uint32_t gamePicture() {
     drawingCall(shownNow);
     submit();
-    s_sent++;
-    auto ahead = [] { return int32_t(s_sent - s_shown.load(std::memory_order_acquire)) > 1; };
+    g_pictures++;
+    auto ahead = [] { return int32_t(g_pictures - s_shown.load(std::memory_order_acquire)) > 1; };
     if (ahead()) {
         Timed timed(T_WAITING);
         while (ahead()) {
@@ -186,7 +186,7 @@ uint32_t gamePicture() {
             s_done.wait(500, ahead);
         }
     }
-    return s_sent;
+    return g_pictures;
 }
 
 // Writes through a redirected pipe go to memory directly (uncached on the GameCube, so the game flushes nothing): stamp

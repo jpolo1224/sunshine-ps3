@@ -202,7 +202,32 @@ swap('void GXInvalidateTexRegion(GXTexRegion*) { textureInvalidateAll(); }\nvoid
      'static void invalidateTextures(uint32_t, uint32_t, uint32_t) { flushBatch(); textureInvalidateAll(); }\nvoid GXInvalidateTexRegion(GXTexRegion*) { drawingCall(invalidateTextures); }\nvoid GXInvalidateTexAll(void) { drawingCall(invalidateTextures); }')
 swap('void GXSetTexCoordScaleManually(', 'static void setManual(uint32_t coord, uint32_t on, uint32_t) { onStateChange(); g.tcManual[coord] = on != 0; }\nvoid GXSetTexCoordScaleManually(')
 swap('    g.tcManual[coord] = enable != 0;\n    if (enable) {', '    drawingCall(setManual, coord, enable != 0);\n    if (enable) {')
-swap('    u32 n = pixMetricRead();', '    gameSync();\n    u32 n = pixMetricRead();')
+# A count is an older picture's anyway (gx_rsx.cpp): the game takes the last answer there is instead of waiting for the
+# drawing, unless none is recent, as when a level loads
+swap('void GXReadPixMetric(', """extern "C" int port_count_believe;
+static struct Counted { volatile uint32_t count, picture; } s_counted[64];
+static uint32_t s_countPicture, s_countOrder;
+static void countNow(uint32_t order, uint32_t picture, uint32_t) {
+    s_counted[order].count = pixMetricRead();
+    std::atomic_thread_fence(std::memory_order_release);
+    s_counted[order].picture = picture;
+}
+static uint32_t gameCount() {
+    const uint32_t picture = g_pictures + 1;
+    if (s_countPicture != picture) { s_countPicture = picture; s_countOrder = 0; }
+    const uint32_t order = s_countOrder < 63 ? s_countOrder++ : 63, last = s_counted[order].picture;
+    const bool recent = last && picture - last <= 3 && !port_count_believe && order < 63;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const uint32_t count = s_counted[order].count;
+    drawingCall(countNow, order, picture);
+    if (recent) return count;
+    gameSync();
+    return s_counted[order].count;
+}
+void GXReadPixMetric(""")
+swap('    u32 n = pixMetricRead();', '    u32 n = gameCount();')
+swap('#include "gx_game.h"\n', '#include "gx_game.h"\n#include <atomic>\n')
+edit('ext/achievements/host/ach_store.cpp', ('extern "C" int sms_ach_store_on(void)\n{\n', 'extern "C" int sms_ach_store_on(void)\n{\n\tif (s_on >= 0)\n\t\treturn s_on; // asked hundreds of times a picture\n'))
 swap('void GXClearPixMetric(void) { pixMetricClear(); }', 'static void clearMetric(uint32_t, uint32_t, uint32_t) { pixMetricClear(); }\nvoid GXClearPixMetric(void) { drawingCall(clearMetric); }')
 p2 = P + '/platform/gx/include/sms_gx/gx_pc.h'; h = open(p2, encoding='utf-8').read()
 a = 'extern uint8_t* GXPC_PipeBuf;\nextern uint32_t GXPC_PipeLen, GXPC_PipeFast;\n'

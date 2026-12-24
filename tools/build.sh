@@ -13,7 +13,7 @@ SUB="include libs/dolphin/include libs/JSystem/include libs/THPPlayer/include li
 for d in $SUB; do PI="$PI -I$O/patched/$d"; DI="$DI -I$D/$d"; done
 LIM="-DPS3_THREAD_STACK=262144 -DLLONG_MAX=__LONG_LONG_MAX__ -DLLONG_MIN=-__LONG_LONG_MAX__-1LL -DULLONG_MAX=__LONG_LONG_MAX__*2ULL+1ULL"
 DEF="-DGEKKO -DTARGET_PC -DVERSION_GMSE01 -DBUILD_VERSION=2 -DNDEBUG=1 -DTARGET_PS3=1"
-BASE="-O2 -g1 -mcpu=cell -mminimal-toc -fno-strict-aliasing -fwrapv -fsigned-char -ffp-contract=off -fno-stack-protector"
+BASE="-O2 -g1 -mcpu=cell -fno-strict-aliasing -fwrapv -fsigned-char -ffp-contract=off -fno-stack-protector"
 export GAME="$BASE -w $SJIS -I$R/ps3/thp -include $P/src/port_compat.h -I$P/platform/gx/port_include -I$P/platform/gx/include -I$P/src/port_include $PI $DI -I$P/src -I$P/sdk/include $DEF $LIM"
 export PLAT="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3/src -I$P/platform -I$P/platform/gx/include -I$P/platform/mods/include -I$P/ext -I$P/sdk/include -I$P/src -I$P/src/port_include $DI -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF -DSMS_AUDIO_DSP_HLE=1 $LIM"
 export GX="$BASE -w -DSMS_PORT_SOURCE -include $R/ps3/compat/ps3compat.h -I$R/ps3/compat -I$R/ps3/src -I$P/platform/gx/include -I$P/platform/gx/src -I$P/platform/gx/port_include -I$P/src/port_include -I$D/include -I$D/libs/dolphin/include -I$P/src -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include $DEF $LIM"

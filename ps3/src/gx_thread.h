@@ -12,5 +12,6 @@ void drawingStart();
 void gameSync(bool events = false);      // until all there is has been drawn; with `events` the game's other threads go on
 void gameFlush();
 void gameReset();
+extern uint32_t g_pictures;             // the game has completed so many
 uint32_t gamePicture();                  // one is complete: how many so far
 }

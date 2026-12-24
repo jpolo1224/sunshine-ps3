@@ -1,0 +1,107 @@
+diff -ru a/src/MoveBG/MapObjWave.cpp b/src/MoveBG/MapObjWave.cpp
+--- a/src/MoveBG/MapObjWave.cpp	2026-12-24 09:56:07
++++ b/src/MoveBG/MapObjWave.cpp	2026-12-24 09:56:07
+@@ -155,22 +155,47 @@
+ 
+ void TMapObjWave::draw()
+ {
++#ifdef TARGET_PC
++	// getWaveHeight is a sum of one part from x and one from z: each worked
++	// out once for its column and row
++	enum { COLUMNS = 128 };
++	f32 heightX[COLUMNS];
++	int columns = 0;
++	for (f32 x = -mHalfSize; x <= mHalfSize - mGridSize && columns < COLUMNS; x += mGridSize) {
++		f32 x0             = x + SMS_GetMarioX();
++		heightX[columns++] = mWaveHeightX * sinf(mWaveFreqX * (x0 * (1.0f / 6.28318f)) + mWavePhaseX);
++	}
++#endif
+ 	for (f32 z = -mHalfSize; z <= mHalfSize - mGridSize; z += mGridSize) {
+ 		f32 z0 = z + SMS_GetMarioZ();
+ 		f32 z1 = z0 + mGridSize;
+ 
++#ifdef TARGET_PC
++		const f32 row0 = mWaveHeightZ * sinf(mWaveFreqZ * (z0 * (1.0f / 6.28318f)) + mWavePhaseZ);
++		const f32 row1 = mWaveHeightZ * sinf(mWaveFreqZ * (z1 * (1.0f / 6.28318f)) + mWavePhaseZ);
++		int column     = 0;
++#endif
+ 		GXBegin(GX_TRIANGLESTRIP, GX_VTXFMT0, mDivideNum * 2);
+ 		for (f32 x = -mHalfSize; x <= mHalfSize - mGridSize; x += mGridSize) {
+ 			f32 x0     = x + SMS_GetMarioX();
+ 			int alpha0 = getAlpha(x, z);
+ 			int alpha1 = getAlpha(x, z + mGridSize);
++#ifdef TARGET_PC
++			const bool known  = column < columns && mTexture != nullptr;
++			const f32 height0 = known ? heightX[column] + row0 : getWaveHeight(x0, z0);
++			const f32 height1 = known ? heightX[column] + row1 : getWaveHeight(x0, z1);
++			++column;
++#else
++			const f32 height0 = getWaveHeight(x0, z0);
++			const f32 height1 = getWaveHeight(x0, z1);
++#endif
+ 
+-			GXPosition3f32(x0, getWaveHeight(x0, z0), z0);
++			GXPosition3f32(x0, height0, z0);
+ 			GXColor4u8(sColor.r, sColor.g, sColor.b, alpha0);
+ 			GXTexCoord2f32(getMoveTexPos0(x0), getStaticTexPos0(z0));
+ 			GXTexCoord2f32(0.8f * getStaticTexPos1(x0), getMoveTexPos1(z0));
+ 
+-			GXPosition3f32(x0, getWaveHeight(x0, z1), z1);
++			GXPosition3f32(x0, height1, z1);
+ 			GXColor4u8(sColor.r, sColor.g, sColor.b, alpha1);
+ 			GXTexCoord2f32(getMoveTexPos0(x0), getStaticTexPos0(z1));
+ 			GXTexCoord2f32(0.8f * getStaticTexPos1(x0), getMoveTexPos1(z1));
+diff -ru a/src/Strategic/MirrorActor.cpp b/src/Strategic/MirrorActor.cpp
+--- a/src/Strategic/MirrorActor.cpp	2026-12-24 09:56:07
++++ b/src/Strategic/MirrorActor.cpp	2026-12-24 09:56:07
+@@ -80,12 +80,11 @@
+ 		if (unk18 == 0)
+ 			return;
+ 
+-		for (u16 i = 0; i < getUnk10()->getModelData()->getJointNum(); ++i)
+-			MTXCopy(getUnk10()->getAnmMtx(i), unk14->getAnmMtx(i));
++		if (const u16 n = getUnk10()->getModelData()->getJointNum())
++			memcpy(unk14->getAnmMtx(0), getUnk10()->getAnmMtx(0), n * sizeof(Mtx));
+ 
+-		for (u16 i = 0; i < getUnk10()->getModelData()->getWEvlpMtxNum(); ++i)
+-			MTXCopy(getUnk10()->getWeightAnmMtx(i),
+-			        unk14->getWeightAnmMtx(i));
++		if (const u16 n = getUnk10()->getModelData()->getWEvlpMtxNum())
++			memcpy(unk14->getWeightAnmMtx(0), getUnk10()->getWeightAnmMtx(0), n * sizeof(Mtx));
+ 	}
+ 
+ 	if ((cue & CUE_CALC_VIEW) && unk18 != 0)
+diff -ru a/src/System/DrawSyncManager.cpp b/src/System/DrawSyncManager.cpp
+--- a/src/System/DrawSyncManager.cpp	2026-12-24 09:56:07
++++ b/src/System/DrawSyncManager.cpp	2026-12-24 09:56:07
+@@ -191,8 +191,10 @@
+ void TDrawSyncManager::drawSyncCallbackSub(u16 param_1)
+ {
+ 	if (param_1 == 0) {
++#ifndef TARGET_PC // the thread it wakes moves a breakpoint there is none of
+ 		if (!(mFlags & 2))
+ 			OSSendMessage(&mMessageQueue, (void*)(size_t)param_1, 1);
++#endif
+ 		return;
+ 	}
+ 
+@@ -201,14 +203,19 @@
+ 		if (it->mCallback != nullptr && it->mRangeStart <= param_1
+ 		    && param_1 <= it->mRangeEnd) {
+ 			it->mCallback->drawSyncCallback(param_1);
++#ifndef TARGET_PC
+ 			if (!(mFlags & 2))
+ 				OSSendMessage(&mMessageQueue, (void*)(size_t)param_1, 1);
++#endif
+ 			return;
+ 		}
+ }
+ 
+ void TDrawSyncManager::pushBreakPoint()
+ {
++#ifdef TARGET_PC
++	return;
++#endif
+ 	if (mFlags & 3)
+ 		return;
+ 
