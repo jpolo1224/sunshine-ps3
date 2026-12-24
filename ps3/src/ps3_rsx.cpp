@@ -22,12 +22,13 @@ static uint32_t* s_segment[SEGMENTS];
 static uint32_t s_segmentOffset[SEGMENTS], s_segmentLabel[SEGMENTS];
 static int s_current = SEGMENTS - 1;
 static uint32_t s_label = 1, s_frameLabel[2], s_back;
-static uint32_t s_colour[2];
+enum { SCREENS = 3 };
+static uint32_t s_colour[SCREENS], s_screens = 2, s_screen = 1;  // s_screen: the one drawn into
+static void put_on_screen(void (*meanwhile)());
 static uint8_t* s_ring[2];
 static uint32_t s_ringOffset[2], s_ringUsed;
 static uint8_t* s_host;
 static uint32_t s_backUsed;
-static bool s_flipPending;
 static volatile bool s_quit;
 
 static void on_event(u64 status, u64, void*) { if (status == SYSUTIL_EXIT_GAME) s_quit = true; }
@@ -142,6 +143,50 @@ void rsx_free(void* p) {
     rsxFree(p);
 }
 
+// Finished pictures are shown in turn, one to a refresh. A console tells of a refresh first and of the flip it brought just
+// after; an emulator may do it the other way round. So the next flip is asked for at whichever of the two comes second.
+struct Shown { uint32_t label, id, screen; };
+static Shown s_queue[8];
+static volatile uint32_t s_queued, s_shown, s_onScreen, s_flipTo, s_refreshes, s_askedAt, s_flips, s_lost;
+static volatile uint32_t s_busy[SCREENS];  // how often each is waiting or on the screen
+static volatile bool s_flipping, s_lateDone;
+static bool s_late;  // debug/console_flips.txt: flips are told of as late as on a console; with 2 in it, one in 64 never
+static void next_flip() {
+    if (s_flipping || s_shown == s_queued) return;
+    const Shown& q = s_queue[(s_shown + 1) & 7];
+    if ((int32_t)(*(volatile uint32_t*)gcmGetLabelAddress(LABEL) - q.label) < 0 || gcmSetFlipImmediate(q.id)) return;
+    s_flipTo = q.screen; s_flipping = true; s_askedAt = s_refreshes; s_shown = s_shown + 1;
+}
+static void flip_done() {
+    if (!s_flipping) return;
+    const uint32_t was = s_onScreen;
+    s_onScreen = s_flipTo;
+    if (s_busy[was]) __sync_fetch_and_sub(&s_busy[was], 1);
+    s_flipping = false; s_flips = s_flips + 1;
+    if (s_refreshes != s_askedAt) next_flip();
+}
+static bool s_lose;
+static void on_flip(const u32) {
+    if (s_lose && (s_flips & 63) == 63 && s_flipping) return;
+    if (s_late) s_lateDone = true; else flip_done();
+}
+static void on_refresh(const u32) {
+    s_refreshes = s_refreshes + 1;
+    // not told of for half a second: it never will be (the PS button's menu takes the screen, and the word can get lost)
+    if (s_flipping && s_refreshes - s_askedAt > 30) { s_lost = s_lost + 1; flip_done(); }
+    next_flip();
+    if (s_lateDone) { s_lateDone = false; flip_done(); }
+}
+static int free_screen() { for (uint32_t i = 1; i <= s_screens; i++) if (!s_busy[(s_screen + i) % s_screens]) return (s_screen + i) % s_screens; return -1; }
+static void open_screen() {
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/console_flips.txt", "r")) {
+        int how = 0; s_late = true; s_lose = fscanf(f, "%d", &how) == 1 && how == 2; fclose(f); port_log("[rsx] flips are told of late, as asked%s\n", s_lose ? ", and some never" : "");
+    }
+    s_onScreen = 0; s_busy[0] = 1; s_screen = 1;
+    gcmSetFlipHandler(on_flip);
+    gcmSetVBlankHandler(on_refresh);
+}
+
 bool rsx_open() {
     if (s_host) return true;
     void* host = memalign(1 << 20, HOST_BYTES);
@@ -163,14 +208,19 @@ bool rsx_open() {
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     for (int i = 0; i < 2; i++) {
         s_ring[i] = (uint8_t*)rsx_alloc(RING_BYTES, &s_ringOffset[i]);
+        if (!s_ring[i]) return false;
+    }
+    for (int i = 0; i < SCREENS; i++) {
         void* picture = rsx_alloc(gScreenW * 4 * ((gScreenH + 63) & ~63), &s_colour[i]);
-        if (!picture || !s_ring[i]) return false;
+        if (!picture) { if (i < 2) return false; break; }  // two will do
         memset(picture, 0, gScreenW * 4 * gScreenH);
         gcmSetDisplayBuffer(i, s_colour[i], gScreenW * 4, gScreenW, gScreenH);
+        s_screens = i + 1;
     }
     sysUtilRegisterCallback(0, on_event, NULL);
     gcmResetFlipStatus();
-    port_log("[rsx] %ux%u\n", gScreenW, gScreenH);
+    open_screen();
+    port_log("[rsx] %ux%u, %u screen buffers\n", gScreenW, gScreenH, s_screens);
     return true;
 }
 
@@ -194,20 +244,33 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
     rsxSetSurface(s_ctx, &s);
     rsxSetAntialiasingControl(s_ctx, samples ? 1 : 0, 0, 0, 0xFFFF);
 }
-uint32_t rsx_back_buffer() { return s_colour[s_back]; }
+uint32_t rsx_back_buffer() { return s_colour[s_screen]; }
+
+static void put_on_screen(void (*meanwhile)()) {
+    int id;
+    { Toolkit t; id = gcmSetPrepareFlip(s_ctx, s_screen); }
+    s_frameLabel[s_back] = put_label();
+    if (id >= 0 && id < 8) {
+        __sync_fetch_and_add(&s_busy[s_screen], 1);
+        s_queue[(s_queued + 1) & 7] = {s_label, uint32_t(id), s_screen};
+        __asm__ volatile("lwsync" ::: "memory");
+        s_queued = s_queued + 1;
+    }
+    // One is on the screen, one may wait for its turn, and the next is drawn into the third. A quarter of a second is far
+    // more than that ever takes: then the PS button's menu keeps the screen for itself, and nothing here may stand still
+    int next = -1;
+    for (int i = 0; (next = free_screen()) < 0 && i < 2500; i++) { if (meanwhile) meanwhile(); usleep(100); }
+    s_screen = next >= 0 ? uint32_t(next) : (s_onScreen + 1) % s_screens;
+    static uint32_t said;
+    if (s_refreshes - said >= 1200) {
+        static uint32_t flips; port_log("[rsx] %u refreshes, %u pictures shown, %u never told of\n", s_refreshes - said, s_flips - flips, s_lost);
+        said = s_refreshes; flips = s_flips;
+    }
+}
 
 // `meanwhile` runs again and again while this waits for the screen: most of a frame when there is little to draw
 void rsx_show(void (*meanwhile)()) {
-    if (s_flipPending) while (gcmGetFlipStatus()) { if (meanwhile) meanwhile(); usleep(100); }
-    gcmResetFlipStatus();
-    s_frameLabel[s_back] = put_label();
-    {
-        Toolkit t;
-        gcmSetFlip(s_ctx, s_back);
-        rsxFlushBuffer(s_ctx);
-        gcmSetWaitFlip(s_ctx);
-    }
-    s_flipPending = true;
+    put_on_screen(meanwhile);
     s_back ^= 1;
     if (s_frameLabel[s_back]) wait_label(s_frameLabel[s_back], meanwhile);  // the RSX may still read what this half of the ring holds
     s_ringUsed = s_backUsed = 0;
