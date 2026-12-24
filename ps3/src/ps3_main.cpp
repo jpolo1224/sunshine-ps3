@@ -74,9 +74,13 @@ static void* run_game(void*) {
     return NULL;
 }
 
+// Every thread has a stderr of its own here, and only this one's is the file: port_log() writes to it from all of them
+extern "C" { FILE* ps3_log; }
+
 int main(int, char**) {
     freopen(USRDIR "/log.txt", "w", stderr);
     setvbuf(stderr, NULL, _IOLBF, 1024);
+    ps3_log = stderr;
     port_log("[ps3] Sunshine for PS3, %u KB free\n", ps3_free_kb());
     setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
     setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);

@@ -112,6 +112,8 @@ edit('platform/gx/src/gx_settings.cpp',
 edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
 edit('src/port_include/port_settings.h', ('\tPORT_SETTINGS_PAGE_HUD,\n', '\tPORT_SETTINGS_PAGE_HUD,\n\tPORT_SETTINGS_PAGE_ONLINE,\n'),
      ('// The menu\'s view (', 'const PortSetting* ps3_online_settings(int* count);\nconst PortSetting* ps3_language_settings(int* count);\n// The menu\'s view ('))
+edit('platform/port_runtime.cpp', ('extern "C" void port_log(const char* fmt, ...)\n{\n\tva_list ap;\n\tva_start(ap, fmt);\n\tstd::vfprintf(stderr, fmt, ap);\n\tva_end(ap);\n\tstd::fflush(stderr);\n',
+     'extern "C" FILE* ps3_log;\nextern "C" void port_log(const char* fmt, ...)\n{\n\tFILE* const to = ps3_log ? ps3_log : stderr;\n\tva_list ap;\n\tva_start(ap, fmt);\n\tstd::vfprintf(to, fmt, ap);\n\tva_end(ap);\n\tstd::fflush(to);\n'))
 edit('platform/misc/language.cpp', ('{ "mods/languages/", "../../mods/languages/" }', '{ "/dev_hdd0/game/SMSPS3001/USRDIR/languages/" }'))
 edit('platform/misc/port_settings.cpp',
      ('"Controls", "HUD"}', '"Controls", "HUD", "Online"}'),
