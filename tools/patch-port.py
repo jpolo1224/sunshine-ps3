@@ -569,3 +569,19 @@ cut('platform/mtx/mtx.cpp', '	u32 pb   = (u32)(127 - 27 - q) << 23;', '}\n', '''
 	memcpy(est, &w[0], 8);
 	memcpy(frc, &w[1], 8);
 ''')
+
+# Each hook knows which extensions have it: some are called twice for every object
+edit('ext/core/port_ext.cpp', ("""#define EACH(hook) \\
+	for (int i = 0; i < s_count; i++) \\
+		if (s_ext[i]->hook)
+""", """struct Having {
+	int seen, count;
+	unsigned char of[kMaxExtensions];
+};
+#define EACH(hook) \\
+	static Having having_##hook; \\
+	for (; having_##hook.seen < s_count; having_##hook.seen++) \\
+		if (s_ext[having_##hook.seen]->hook) \\
+			having_##hook.of[having_##hook.count++] = (unsigned char)having_##hook.seen; \\
+	for (int n = 0, i; n < having_##hook.count && (i = having_##hook.of[n], true); n++)
+"""))

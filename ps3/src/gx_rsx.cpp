@@ -710,7 +710,7 @@ void hiresSetActive(bool on) {
 static uint32_t aniso() { return s_aniso >= 16 ? 7 << 4 : s_aniso >= 8 ? 4 << 4 : s_aniso >= 4 ? 2 << 4 : s_aniso >= 2 ? 1 << 4 : 0; }
 
 // What a map was found to be, while nothing about it has changed
-static struct Found { uint32_t mode0, mode1, img0, tlut, gen, serial; const uint8_t* ptr; TexEntry* e; } s_found[8];
+static struct Found { uint32_t mode0, mode1, img0, tlut, gen, serial; const uint8_t* ptr; TexEntry* e; } s_found[128];
 static void bindMap(int map, uint32_t* outW, uint32_t* outH) {
     const uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)], mode1 = g.bp[bpTexReg(BP_TX_MODE1, map)],
                    img0 = g.bp[bpTexReg(BP_TX_IMAGE0, map)], tr = g.bp[bpTexReg(BP_TX_TLUT, map)];
@@ -718,16 +718,18 @@ static void bindMap(int map, uint32_t* outW, uint32_t* outH) {
     const uint8_t* ptr = g.texImage[map];
     *outW = w;
     *outH = h;
-    Found& found = s_found[map];
-    if (found.e && found.ptr == ptr && found.serial == s_serial && found.gen == s_gen &&
-        !((found.mode0 ^ mode0) | (found.mode1 ^ mode1) | (found.img0 ^ img0) | (found.tlut ^ tr)) && s_hd.empty()) {
-        TexEntry& e = *found.e;
+    const uint32_t mixed = uint32_t(uintptr_t(ptr) >> 5) * 0x9E3779B1u ^ (mode0 + img0 + tr) * 0x85EBCA6Bu;
+    Found& found = s_found[mixed >> 25];
+    TexEntry* const known = found.e && found.ptr == ptr && found.serial == s_serial &&
+        !((found.mode0 ^ mode0) | (found.mode1 ^ mode1) | (found.img0 ^ img0) | (found.tlut ^ tr)) ? found.e : nullptr;
+    if (known && found.gen == s_gen && s_hd.empty()) {
+        TexEntry& e = *known;
         e.drawn = g_displayFrames;
         bindSampled(map, e.view, mode0, mode1, (e.view.format >> 16) & 15, e.effect);
         return;
     }
     found.e = nullptr;
-    auto ci = s_copies.find(ptr);
+    auto ci = known ? s_copies.end() : s_copies.find(ptr);  // it was no copy, and none has come since
     if (ci != s_copies.end() && !notYetWhole(ptr)) {
         const Copy& c = ci->second;
         if (c.outside ? markOf(ptr, c.bytes) == c.mark : unwrittenSince(ptr, c.bytes, c.clock)) { bindSampled(map, ci->second.view, mode0, 0, 1, false, true); return; }
@@ -750,7 +752,7 @@ static void bindMap(int map, uint32_t* outW, uint32_t* outH) {
     if (pal) { key.tlutOff = tr & 0x3FF; key.tlutFmt = (tr >> 10) & 3; }
     const uint8_t* tlut = pal ? g.tlutMem + (key.tlutOff << 9) : nullptr;
     const uint32_t tlutBytes = std::min(fmt == 8 ? 32u : fmt == 9 ? 512u : 0x8000u, TMEM_TLUT_SIZE - (key.tlutOff << 9));
-    TexEntry& e = s_textures[key];
+    TexEntry& e = known ? *known : s_textures[key];
     bool fresh = !e.data, unwritten = false;
     if (fresh) {
         e.bytes = 0;
