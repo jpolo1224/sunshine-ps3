@@ -114,7 +114,10 @@ static void newBlock() {
     GXPC_PipeLen = 0;
     pipeFastUpdate();
 }
+static GXPC_PipeState s_kept;  // while commands go into a buffer to be looked at (gx_again.inc)
+static bool s_capturing, s_captureLost;
 static void submit() {
+    if (s_capturing) { s_captureLost = true; GXPC_PipeLen = 0; return; }
     if (!GXPC_PipeBuf) { newBlock(); return; }
     if (!GXPC_PipeLen) return;
     const uint32_t at = s_put.load(std::memory_order_relaxed);
@@ -131,7 +134,7 @@ void gameRoom() {
     while (GXPC_PipeLen & 7) GXPC_PipeBuf[GXPC_PipeLen++] = 0;
 }
 static inline void hurry() {
-    if (GXPC_PipeLen >= SOME && (!s_threaded || s_work.waiting.load(std::memory_order_relaxed))) submit();
+    if (GXPC_PipeLen >= SOME && !s_capturing && (!s_threaded || s_work.waiting.load(std::memory_order_relaxed))) submit();
 }
 static bool drawn(uint32_t upTo) { return int32_t(s_got.load(std::memory_order_acquire) - upTo) >= 0; }
 void gameSync(bool events) {
@@ -146,6 +149,17 @@ void gameSync(bool events) {
     }
 }
 void gameFlush() { submit(); }
+void captureBegin(uint8_t* buffer, uint32_t size) {
+    s_kept = GXPC_Pipe;
+    s_capturing = true; s_captureLost = false;
+    GXPC_Pipe.buf = buffer; GXPC_Pipe.len = 0; GXPC_Pipe.fast = size; GXPC_Pipe.most = size - 128;
+}
+uint32_t captureEnd() {  // the bytes there are; far too many when it did not go well
+    const uint32_t n = s_captureLost ? ~0u : GXPC_Pipe.len;
+    GXPC_Pipe = s_kept;
+    s_capturing = false;
+    return n;
+}
 void drawingCall(DrawingFn fn, uint32_t a, uint32_t b, uint32_t c) {
     if (onDrawing()) { fn(a, b, c); return; }
     hurry();

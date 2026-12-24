@@ -1,0 +1,48 @@
+diff -ru a/libs/JSystem/src/J3D/J3DGraphBase/J3DSys.cpp b/libs/JSystem/src/J3D/J3DGraphBase/J3DSys.cpp
+--- a/libs/JSystem/src/J3D/J3DGraphBase/J3DSys.cpp	2026-12-24 10:06:02
++++ b/libs/JSystem/src/J3D/J3DGraphBase/J3DSys.cpp	2026-12-24 10:06:02
+@@ -112,8 +112,22 @@
+ 	}
+ }
+ 
++#ifdef TARGET_PC
++// Sets the same things every time: one command after the first (ps3/src/gx_again.inc)
++extern "C" void port_gx_again(void (*fn)(void));
++static bool sDrawInitNow;
++static void drawInitNow() { j3dSys.drawInit(); }
++#endif
+ void J3DSys::drawInit()
+ {
++#ifdef TARGET_PC
++	if (!sDrawInitNow) {
++		sDrawInitNow = true;
++		port_gx_again(drawInitNow);
++		sDrawInitNow = false;
++		return;
++	}
++#endif
+ 	GXSetMisc(GX_MT_DL_SAVE_CONTEXT, 0);
+ 	GXInvalidateVtxCache();
+ 	GXSetCurrentMtx(GX_PNMTX0);
+diff -ru a/src/MarioUtil/gd-reinit-gx.cpp b/src/MarioUtil/gd-reinit-gx.cpp
+--- a/src/MarioUtil/gd-reinit-gx.cpp	2026-12-24 10:06:02
++++ b/src/MarioUtil/gd-reinit-gx.cpp	2026-12-24 10:06:02
+@@ -28,7 +28,18 @@
+ static void ReInitIndStages();
+ static void ReInitPixelProc();
+ 
++#ifdef TARGET_PC
++// Sets the same things every time: one command after the first (ps3/src/gx_again.inc)
++extern "C" void port_gx_again(void (*fn)(void));
++static void reInitializeNow();
+ extern "C" void ReInitializeGX()
++{
++	port_gx_again(reInitializeNow);
++}
++static void reInitializeNow()
++#else
++extern "C" void ReInitializeGX()
++#endif
+ {
+ 	ReInitGenMode();
+ 	ReInitGeometry();
