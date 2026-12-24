@@ -135,9 +135,12 @@ void keyboard(bool code, const char* title, const char* first, int most) {
     f.startText = s_first;
     f.maxLength = most;
     s_keysDone = s_keysGone = false;
-    int r = sysMemContainerCreate(&s_keysMemory, 4 << 20);
+    // A console's keyboard likes to have 8 MB. With less, only its full layout is asked for
+    int r = -1, mb = 8;
+    for (; mb >= 4; mb--) if (!(r = sysMemContainerCreate(&s_keysMemory, mb << 20))) break;
     if (!r) {
-        oskSetKeyLayoutOption(OSK_10KEY_PANEL | OSK_FULLKEY_PANEL);
+        oskSetInitialInputDevice(OSK_DEVICE_PAD);
+        oskSetKeyLayoutOption(mb == 8 ? OSK_10KEY_PANEL | OSK_FULLKEY_PANEL : OSK_FULLKEY_PANEL);
         oskSetInitialKeyLayout(OSK_INITIAL_FULLKEY_PANEL);
         oskSetLayoutMode(OSK_LAYOUTMODE_HORIZONTAL_ALIGN_CENTER | OSK_LAYOUTMODE_VERTICAL_ALIGN_CENTER);
         r = oskLoadAsync(s_keysMemory, &p, &f);
