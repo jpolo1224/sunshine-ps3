@@ -417,3 +417,5 @@ for top in (out + '/patched', P + '/platform', P + '/src', P + '/ext'):
                 if re.search(r'__builtin_bswap|(size|width|\bw|\)) - 1 - i\]', l): left.append('%s:%d: %s' % (q[len(out) + 1:], i, l.strip()))
 print('port patched for PS3; byte swaps left:', len(left)); print('\n'.join(left))
 
+# The value stays in its register: the PS3 waits long for one written to memory and read back
+edit('src/port_fma.h', ('#else\n#define PORT_OPAQUE(x) __asm__("" : "+m"(x))', '#elif defined(__powerpc__)\n#define PORT_OPAQUE(x) __asm__("" : "+f"(x))\n#else\n#define PORT_OPAQUE(x) __asm__("" : "+m"(x))'))
