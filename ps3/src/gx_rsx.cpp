@@ -1602,7 +1602,7 @@ static uint32_t s_strayEvery;  // debug/goop_stray.txt: this many pictures apart
 static std::vector<Arriving> s_arriving;
 static uint32_t s_packed;
 static FpEntry s_packFp, s_fourthFp;
-static uint32_t s_fourthTest;  // debug/goop_fourth.txt: 1, alpha comes back full; 2, and is used
+static uint32_t s_fourthTest;  // debug/goop_fourth.txt: 1, alpha comes back full; 2, and is used; 3, and nothing is left out; 4, only counts
 typedef uint64_t __attribute__((may_alias)) Eight;
 
 static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
@@ -1660,7 +1660,7 @@ struct Stray { uint32_t n; int x0, y0, x1, y1; uint8_t most; };
 static Stray leaveOutStray(const Arriving& a, const std::vector<uint8_t>& last) {
     Stray r = {0, a.w, a.h, 0, 0, 0};
     const Cleaned& c = a.cleaned;
-    if (c.paintedAll) return r;
+    if (c.paintedAll || s_fourthTest == 3) return r;
     for (int y = 0; y < a.h; y++) {
         uint8_t* n = const_cast<uint8_t*>(a.from) + y * a.pitch;
         const uint8_t* l = &last[y * a.w];
@@ -1694,8 +1694,8 @@ static void putFourth(const Arriving& a) {
         const uint32_t* f = a.fourth + y * (a.fourthPitch / 4);
         for (int i = 0; i < a.w / 8; i++) {
             const uint64_t all = 0xFF000000FF000000ull;
-            if (s_fourthTest) n[i] |= all;
-            if (s_fourthTest == 2) continue;
+            if (s_fourthTest && s_fourthTest < 4) n[i] |= all;
+            if (s_fourthTest == 2 || s_fourthTest == 3) continue;
             const uint32_t v = f[i];  // alpha, red, green, blue
             const uint64_t right = uint64_t(v >> 16 & 0xFF) << 56 | uint64_t(v >> 8 & 0xFF) << 24, had = n[i];
             if ((had & all) == right) continue;
@@ -1703,6 +1703,13 @@ static void putFourth(const Arriving& a) {
             full += (had & all) == all;
             n[i] = (had & ~all) | right;
         }
+    }
+    static uint32_t looked;
+    if (s_fourthTest && looked++ % 300 == 0) {
+        uint32_t of[8] = {};
+        for (int y = 0; y < a.h; y++) for (int x = 0; x < a.w; x++) of[x & 7] += a.from[y * a.pitch + x] > 30;
+        port_log("[goop] test %u, picture %u: goop in the columns %u %u %u %u %u %u %u %u; %u places put right, %u of them full\n", s_fourthTest, a.frame,
+                 of[0], of[1], of[2], of[3], of[4], of[5], of[6], of[7], other, full);
     }
     if (other && !said) {
         said = true;
