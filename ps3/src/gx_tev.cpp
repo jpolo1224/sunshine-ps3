@@ -827,6 +827,19 @@ void buildShowFp(uint32_t mode, FpCode& o) {
     f.end();
 }
 
+// Every fourth again, those that go in alpha above: two to a pixel, in red and green
+void buildPackFourthFp(float width, FpCode& o) {
+    o = FpCode();
+    Fp f{o};
+    for (int i = 0; i < 2; i++) {
+        f.op2(ADD, R_A, XYZW, fin(I_TC0), k4((float(i) * 4.0f - 3.5f) / width, 0, 0, 0));
+        f.tex(R_TEX, 0, reg(R_A));
+        f.op1(MOV, R_OUT, i ? Y : X, one(reg(R_TEX), 0));
+    }
+    f.op1(MOV, R_OUT, Z | W, k(1.0f));
+    f.end();
+}
+
 void buildPackFp(float width, FpCode& o) {
     o = FpCode();
     Fp f{o};

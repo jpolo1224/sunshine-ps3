@@ -1597,11 +1597,12 @@ uint32_t pixMetricRead() {
 // ---- copies the game reads: the maps of where goop is, which it looks at to see what is under a foot. Each is packed
 // four to a pixel, brought to main memory, and put where the game has it when it has arrived, two frames later.
 static uint32_t s_wipeEvery;  // debug/goop_wipe.txt: this many pictures apart the map is emptied, as a drawing that went wrong does
-struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; Cleaned cleaned; };
+struct Arriving { uint8_t* dest; const uint8_t* from; const uint32_t* fourth; uint32_t fourthPitch, pitch, clock, frame; int w, h; Cleaned cleaned; };
 static uint32_t s_strayEvery;  // debug/goop_stray.txt: this many pictures apart goop comes where there is none
 static std::vector<Arriving> s_arriving;
 static uint32_t s_packed;
-static FpEntry s_packFp;
+static FpEntry s_packFp, s_fourthFp;
+static uint32_t s_fourthTest;  // debug/goop_fourth.txt: 1, alpha comes back full; 2, and is used
 typedef uint64_t __attribute__((may_alias)) Eight;
 
 static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
@@ -1610,7 +1611,7 @@ static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
     it->second.frame = g_displayFrames;
     const uint32_t pitch = (w + 63) & ~63u;
     static float across;
-    if (across != s_pixW / s_scale) { across = s_pixW / s_scale; s_packFp = FpEntry(); buildPackFp(across, s_packFp.code); }
+    if (across != s_pixW / s_scale) { across = s_pixW / s_scale; s_packFp = FpEntry(); buildPackFp(across, s_packFp.code); s_fourthFp = FpEntry(); buildPackFourthFp(across, s_fourthFp.code); }
     rsx_room();
     setTarget(s_packed, pitch, s_noZeta, s_noZetaPitch, w / 4, h);
     blit(s_packFp, false, false, left, top, w * s_scale, h * s_scale, 0, 0, w / 4, h, w / 4, h);
@@ -1618,7 +1619,16 @@ static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
     rsx_room();
     const uint8_t* from = rsx_bring_back(s_packed, pitch, w / 4, h);
     if (!from) return;
-    s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h, std::move(it->second.cleaned)});
+    // A PS3 brings alpha back full, whatever was drawn: every fourth spot was goop. Those come again in red and green.
+    const uint32_t fourthPitch = (w / 2 + 63) & ~63u, fourthAt = s_packed + pitch * h;
+    rsx_room();
+    setTarget(fourthAt, fourthPitch, s_noZeta, s_noZetaPitch, w / 8, h);
+    blit(s_fourthFp, false, false, left, top, w * s_scale, h * s_scale, 0, 0, w / 8, h, w / 8, h);
+    rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
+    rsx_room();
+    const uint8_t* fourth = rsx_bring_back(fourthAt, fourthPitch, w / 8, h);
+    if (!fourth) return;
+    s_arriving.push_back(Arriving{dest, from, reinterpret_cast<const uint32_t*>(fourth), fourthPitch, pitch, writeClock(), g_displayFrames, w, h, std::move(it->second.cleaned)});
     it->second.cleaned = Cleaned();
 }
 // Spots that are clean now, were not in the last good map, and are not where the game cleaned. What fades does so by a
@@ -1675,9 +1685,34 @@ static void dropTexturesOf(const void* p) {
     }
     s_serial++;
 }
+// Every fourth spot, from where it came back right
+static void putFourth(const Arriving& a) {
+    static bool said;
+    uint32_t full = 0, other = 0;
+    for (int y = 0; y < a.h; y++) {
+        Eight* n = reinterpret_cast<Eight*>(const_cast<uint8_t*>(a.from) + y * a.pitch);
+        const uint32_t* f = a.fourth + y * (a.fourthPitch / 4);
+        for (int i = 0; i < a.w / 8; i++) {
+            const uint64_t all = 0xFF000000FF000000ull;
+            if (s_fourthTest) n[i] |= all;
+            if (s_fourthTest == 2) continue;
+            const uint32_t v = f[i];  // alpha, red, green, blue
+            const uint64_t right = uint64_t(v >> 16 & 0xFF) << 56 | uint64_t(v >> 8 & 0xFF) << 24, had = n[i];
+            if ((had & all) == right) continue;
+            other++;
+            full += (had & all) == all;
+            n[i] = (had & ~all) | right;
+        }
+    }
+    if (other && !said) {
+        said = true;
+        port_log("[goop] every fourth spot came back different at %u places, full at %u: put right\n", other, full);
+    }
+}
 static void putBack(const Arriving& a) {
     auto it = s_maps.find(a.dest);
     if (it == s_maps.end()) return;
+    putFourth(a);
     std::vector<uint8_t>& last = it->second.last;
     const uint32_t bytes = uint32_t(a.w * a.h);
     if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); s_goop.lost++; return; }  // the game has put something there itself
@@ -1977,7 +2012,7 @@ static bool start() {
     const bool tiles = rsx_alloc_tiled(EFB_PITCH, EFB_LINES, false, &s_efb), depthTiles = rsx_alloc_tiled(EFB_PITCH, EFB_LINES, true, &s_zeta);
     port_log("[gx] tiles: colour %s, depth %s\n", tiles ? "yes" : "no", depthTiles ? "yes" : "no");
     if ((!tiles && !rsx_alloc(EFB_PITCH * EFB_LINES, &s_efb)) || (!depthTiles && !rsx_alloc(EFB_PITCH * EFB_LINES, &s_zeta)) ||
-        !rsx_alloc(EFB_W * EFB_H, &s_packed) ||
+        !rsx_alloc(EFB_W * EFB_H * 2, &s_packed) ||
         !rsx_alloc(s_noZetaPitch * std::max(gScreenH, uint32_t(EFB_LINES)), &s_noZeta) || !(arena = rsx_alloc(ARENA_BYTES, &s_arenaOffset)))
         return false;
     s_arena = static_cast<uint8_t*>(arena);
@@ -2196,6 +2231,11 @@ int GXPC_InitAuto(float) {
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/tour.txt", "r")) {
         int area, episode;
         while (fscanf(f, "%d,%d", &area, &episode) == 2) gx::s_tour.emplace_back(area, episode);
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_fourth.txt", "r")) {
+        unsigned n = 0;
+        if (fscanf(f, "%u", &n) == 1) gx::s_fourthTest = n;
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_stray.txt", "r")) {
