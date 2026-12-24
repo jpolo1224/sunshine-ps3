@@ -1,7 +1,25 @@
-Reason: port: goop that may stay does not depend on the alpha test, and what goes without being cleaned is put back
---- a/src/Map/PollutionCount.cpp	2026-12-24 14:52:20
-+++ b/src/Map/PollutionCount.cpp	2026-12-24 15:03:39
-@@ -638,7 +638,14 @@
+Reason: port: goop that may stay does not depend on the alpha test, and what goes without being cleaned is put back, and what comes without being painted is left out
+--- a/src/Map/PollutionCount.cpp	2026-12-24 15:57:44
++++ b/src/Map/PollutionCount.cpp	2026-12-24 15:57:44
+@@ -382,11 +382,17 @@
+ 	return stamp;
+ }
+ 
++#ifdef TARGET_PC
++extern "C" void port_goop_begin(int w, int h);  // ps3/src/gx_rsx.cpp: the black below, by a clear
++#endif
+ void TPollutionCounterLayer::drawPollutionLayer(int layer_index) const
+ {
+ 	const TPollutionLayer* layer = mLayers[layer_index];
+ 	const ResTIMG* img           = layer->mPollutionImage;
+ 	drawBlack(img->width, img->height);
++#ifdef TARGET_PC
++	port_goop_begin(img->width, img->height);
++#endif
+ 	loadPollutionLayer((u8*)img + img->imageDataOffset, img->width, img->height,
+ 	                   GX_TEXMAP0);
+ 	u16 flags = countGetLayerFlags(layer);
+@@ -701,7 +707,14 @@
  	                GX_CA_ZERO);
  	GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_COMP_RGB8_GT, GX_TB_ZERO,
  	                GX_CS_SCALE_1, 1, GX_TEVPREV);
@@ -16,7 +34,7 @@ Reason: port: goop that may stay does not depend on the alpha test, and what goe
  	GXSetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_GREATER, 0);
  
  	u32 w = mLayers[param_1]->getPollutionImage()->width;
-@@ -682,6 +689,11 @@
+@@ -745,6 +758,13 @@
  // over a pos fork, and a tex-stamp binder. texSize[2] is the documented
  // last-8-bytes carrier (frame-gaps.md); it names the width/height pair the
  // inlined draw path consumes.
@@ -24,11 +42,13 @@ Reason: port: goop that may stay does not depend on the alpha test, and what goe
 +// ps3/src/gx_rsx.cpp: what is cleaned in a map, so that goop that goes without it can be put back
 +extern "C" void port_goop_cleaned(const void* map, unsigned at, unsigned size);
 +extern "C" void port_goop_heights(const void* map, const void* heights);
++// ... and where goop is added, so that what comes anywhere else can be left out
++extern "C" void port_goop_painted(const void* map, unsigned at, unsigned size);
 +#endif
  void TPollutionCounterLayer::countTexDegree(int layer_index)
  {
  	u32 texSize[2];
-@@ -698,6 +710,28 @@
+@@ -761,6 +781,34 @@
  	}
  
  	ReInitializeGX();
@@ -41,17 +61,23 @@ Reason: port: goop that may stay does not depend on the alpha test, and what goe
 +			if (mJointObjStampTaskQueue[i].mLayerIdx == layer_index
 +			    && mJointObjStampTaskQueue[i].unk0 == 0)
 +				port_goop_cleaned(map, 0, 0xFFFF);
++			else if (mJointObjStampTaskQueue[i].mLayerIdx == layer_index)
++				port_goop_painted(map, 0, 0xFFFF);
 +		for (int i = 0; i < mTexStampNum; ++i) {
-+			if (mTexStamps[i].mStampType != 0)
-+				continue;
++			const bool cleans = mTexStamps[i].mStampType == 0;
 +			for (int k = 0; k < mTexStamps[i].mTaskNum; ++k) {
 +				const TPollutionLayerTaskInfo& task = mTexStamps[i].mTaskQueue[k];
 +				if (task.mLayerIdx == layer_index)
-+					port_goop_cleaned(map, (unsigned)task.mX << 16 | task.mZ, task.mSize);
++					(cleans ? port_goop_cleaned : port_goop_painted)(map, (unsigned)task.mX << 16 | task.mZ, task.mSize);
 +			}
 +		}
-+		if (mLayerModelStampTaskNum[layer_index] != 0)
++		for (int i = 0; i < getRevivalTexStampNum(); ++i)
++			if (mRevivalTexStamps[i].mTargetLayer == layer_index && mRevivalTexStamps[i].isThing())
++				port_goop_painted(map, 0, 0xFFFF);
++		if (mLayerModelStampTaskNum[layer_index] != 0) {
++			port_goop_painted(map, 0, 0xFFFF);
 +			port_goop_heights(map, countGetHeightMap(layer));
++		}
 +	}
 +#endif
  	drawJointObjStamp(layer_index);
