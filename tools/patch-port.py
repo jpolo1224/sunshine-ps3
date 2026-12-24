@@ -91,6 +91,67 @@ edit('platform/gx/src/gx_fifo.cpp', ('size_t(96) << 20', 'size_t(16) << 20'),
       '    Timed timed(T_CHECKS);\n    gTimeChecked += size;\n    for (const DlArray& a : e.arrays) gTimeChecked += a.hi - a.lo;\n'
       '    uint32_t clock = writeClock();\n    bool same = hashBytes(data, size) == e.hash;\n'),
      ('void callDisplayList(const uint8_t* data, uint32_t size) {\n', 'void callDisplayList(const uint8_t* data, uint32_t size) {\n    Timed timed(T_LISTS);\n'))
+# The commands: their bytes lie as the PS3 has its numbers, so matrices are compared and copied where they are, and the
+# length of a command, asked for at its first byte, does not take a run of the whole parser
+edit('platform/gx/src/gx_fifo.cpp',
+     ('void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {\n', '''typedef uint32_t __attribute__((aligned(1), may_alias)) AnyU32;
+static inline void writeXFat(uint16_t addr, uint32_t count, const uint8_t* bytes) {
+    const AnyU32* in = reinterpret_cast<const AnyU32*>(bytes);
+    if (uint32_t(addr) + count <= XF_MEM_WORDS) {
+        uint32_t* const to = &g.xfMem[addr];
+        uint32_t i = 0;
+        while (i < count && to[i] == in[i]) i++;
+        if (i == count) return;
+        onStateChange();
+        for (; i < count; i++) to[i] = in[i];
+        markXfMemDirty();
+        return;
+    }
+    while (count) {
+        uint32_t w[16], n = count > 16 ? 16 : count;
+        for (uint32_t i = 0; i < n; i++) w[i] = in[i];
+        writeXF(addr, n, w);
+        addr += n; in += n; count -= n;
+    }
+}
+void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
+    if (uint32_t(addr) + count <= XF_MEM_WORDS) { writeXFat(addr, count, reinterpret_cast<const uint8_t*>(words)); return; }
+'''),
+     ('    uint32_t words[16];\n    bool be = g.arrayBigEndian[slot];\n', '    uint32_t words[16];\n    bool be = g.arrayBigEndian[slot];\n    if (be) { writeXFat(uint16_t(addr), cnt, src); return; }\n'),
+     ('''            uint32_t words[64];
+            uint16_t addr = uint16_t(hdr & 0xFFFF);
+            for (uint32_t i = 0; i < cnt;) {
+                uint32_t m = cnt - i > 64 ? 64 : cnt - i;
+                for (uint32_t k = 0; k < m; k++) words[k] = be32(p + 5 + (i + k) * 4);
+                writeXF(uint16_t(addr + i), m, words);
+                i += m;
+            }
+''', '            writeXFat(uint16_t(hdr & 0xFFFF), cnt, p + 5);\n'),
+     ('static void pipeRun() {\n', '''static void pipeRun() {
+    const uint8_t op = s_pipeBuf[0];
+    if (s_pipeLen == 1) {
+        const uint32_t n = op == 0x61 || op == 0x10 || op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 ? 5 : op == 0x08 ? 6 : op == 0x40 ? 9 : op >= 0x80 && op < 0xC0 ? 3 : 0;
+        if (n) { s_pipeNeed = n; pipeFastUpdate(); return; }
+    } else if (s_pipeLen == 5 && op == 0x10) {
+        s_pipeNeed = 5 + ((be32(s_pipeBuf + 1) >> 16) + 1) * 4;
+        pipeFastUpdate();
+        return;
+    } else if (s_pipeLen == 5 && op == 0x61) {
+        writeBP(be32(s_pipeBuf + 1));
+        s_pipeLen = 0;
+        s_pipeNeed = 1;
+        pipeFastUpdate();
+        return;
+    }
+'''))
+# A waiting thread shares its processor with the one it waits for: it asks for the least of it
+edit('platform/os/os_thread.cpp', ('"or 27,27,27"', '"or 31,31,31"'),
+     ('	const u64 until = spin_clock_ns() + kSpinNs;\n', '''	struct Low {
+		Low() { __asm__ __volatile__("or 1,1,1"); }
+		~Low() { __asm__ __volatile__("or 2,2,2"); }
+	} low;
+	const u64 until = spin_clock_ns() + kSpinNs;
+'''))
 edit('platform/os/os_thread.cpp', ('void idle_wait()\n{\n', 'void idle_wait()\n{\n\tTimed timed(T_IDLE);\n'),
      ('void deliver_irqs()\n{\n', 'void deliver_irqs()\n{\n\tTimed timed(T_EVENTS);\n'))
 edit('platform/dvd/dvd.cpp', ('s32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n', 's32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n\tTimed timed(T_DISC);\n'))

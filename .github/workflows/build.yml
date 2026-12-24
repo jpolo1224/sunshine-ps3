@@ -5,7 +5,7 @@ on:
     paths: ['tools/**', 'ps3/**', 'game.mk', '.github/workflows/build.yml']
   workflow_dispatch:
 concurrency:
-  group: build
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 env:
   PORT_REF: 8068404d869fe82cc0162e2bc1a996383e0d1195
