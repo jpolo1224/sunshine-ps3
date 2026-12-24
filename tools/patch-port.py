@@ -386,7 +386,7 @@ bool read_host(const std::string& path, std::vector<u8>& out)
 		kept += g_patches[e].built.capacity();
 	port_log("[dvd] %s in another language, %u KB; %u kept, %u KB in all, %u KB free\\n", d.name.c_str(), (unsigned)(p.built.size() >> 10), (unsigned)g_patched_recent.size(), (unsigned)(kept >> 10), ps3_free_kb());
 '''),
-     ('#include <mutex>\n', '#include <mutex>\nextern "C" unsigned ps3_free_kb(void);\n'))
+     ('#include <mutex>\n', '#include <mutex>\nunsigned ps3_free_kb(void);  // ps3_main.cpp\n'))
 # The game's clock keeps step with the screen
 edit('platform/vi/vi.cpp', ('\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n',
      '\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n\t\tif (speed <= 1)\n\t\t\tt.tv_nsec += ps3_refresh_nudge((int64_t)t.tv_sec * 1000000000 + t.tv_nsec, period_ns);\n'))
