@@ -561,3 +561,11 @@ edit('platform/audio/dsp_mixer.cpp', ('int resample(Decoder& d, const Voice& v, 
      ('		memcpy(window, g.fxHist[i], sizeof g.fxHist[i]);\n', '		memcpy(window, g.fxHist[i], sizeof g.fxHist[i]);\n		uint32_t at = g.fxPos[i] % len;\n'),
      ('		for (int k = 0; k < n; k++)\n			delay[(g.fxPos[i] + k) % len] = (int16_t)sat16(g.bus[3 + i][k]);\n', '		uint32_t at = g.fxPos[i] % len;\n		for (int k = 0; k < n; k++)\n			delay[at] = (int16_t)sat16(g.bus[3 + i][k]), at = at + 1 < len ? at + 1 : 0;\n'),
      ('	load_adpcm_table(adpcm_filter ? adpcm_filter : kAdpcmDefault);\n	memset(g.dec', '#ifdef __ALTIVEC__\n	check_eight();\n#endif\n	load_adpcm_table(adpcm_filter ? adpcm_filter : kAdpcmDefault);\n	memset(g.dec'))
+# The square root's estimate goes back to the float side once, not three times one after the other
+cut('platform/mtx/mtx.cpp', '	u32 pb   = (u32)(127 - 27 - q) << 23;', '}\n', '''	// 2^(-1 - q) * (1 + mant / 2^26), and that rounded at mant's bit 1 (which may carry into the exponent)
+	const unsigned long long top = (unsigned long long)(1022 - q) << 52;
+	unsigned long long w[2] = { top + ((unsigned long long)mant << 26), top + ((unsigned long long)((mant & ~1u) + (mant & 2u)) << 26) };
+	__asm__("" : "+m"(w)); // both are stored before either is read
+	memcpy(est, &w[0], 8);
+	memcpy(frc, &w[1], 8);
+''')
