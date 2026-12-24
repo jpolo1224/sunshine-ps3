@@ -237,6 +237,37 @@ h = h.replace(a, """extern struct GXPC_PipeState { uint8_t* buf; uint32_t len, f
 #define GXPC_PipeLen GXPC_Pipe.len
 #define GXPC_PipeFast GXPC_Pipe.fast
 """)
+# A float goes from its register straight to the stream: by way of a whole number the Cell waits some fifty cycles
+a = """static inline void GXPC_PutF32(float v) {
+    union { float f; uint32_t u; } b;
+    b.f = v;
+    GXPC_Put32(b.u);
+}
+"""
+if h.count(a) != 1: sys.exit('gx_pc.h: the float writer is not as expected')
+h = h.replace(a, """typedef float __attribute__((may_alias)) GXPC_Float;
+static inline void GXPC_PutF32(float v) {
+    const uint32_t n = GXPC_PipeLen;
+    if (n + 4 <= GXPC_PipeFast) { *(GXPC_Float*)(GXPC_PipeBuf + n) = v; GXPC_PipeLen = n + 4; }
+    else GXPC_WriteF32(v);
+}
+static inline void GXPC_Put2F32(float x, float y) {
+    const uint32_t n = GXPC_PipeLen;
+    if (n + 8 <= GXPC_PipeFast) {
+        GXPC_Float* const p = (GXPC_Float*)(GXPC_PipeBuf + n);
+        p[0] = x; p[1] = y;
+        GXPC_PipeLen = n + 8;
+    } else { GXPC_PutF32(x); GXPC_PutF32(y); }
+}
+static inline void GXPC_Put3F32(float x, float y, float z) {
+    const uint32_t n = GXPC_PipeLen;
+    if (n + 12 <= GXPC_PipeFast) {
+        GXPC_Float* const p = (GXPC_Float*)(GXPC_PipeBuf + n);
+        p[0] = x; p[1] = y; p[2] = z;
+        GXPC_PipeLen = n + 12;
+    } else { GXPC_PutF32(x); GXPC_PutF32(y); GXPC_PutF32(z); }
+}
+""")
 open(p2, 'w', encoding='utf-8').write(h)
 edit('platform/gx/src/gx_fifo.cpp', ("""        uint8_t op = p[0];
         uint32_t avail = uint32_t(end - p);
@@ -445,3 +476,32 @@ print('port patched for PS3; byte swaps left:', len(left)); print('\n'.join(left
 
 # The value stays in its register: the PS3 waits long for one written to memory and read back
 edit('src/port_fma.h', ('#else\n#define PORT_OPAQUE(x) __asm__("" : "+m"(x))', '#elif defined(__powerpc__)\n#define PORT_OPAQUE(x) __asm__("" : "+f"(x))\n#else\n#define PORT_OPAQUE(x) __asm__("" : "+m"(x))'))
+
+p = P + '/platform/gx/src/gx_vert.cpp'; s = open(p, encoding='utf-8').read()
+for name, args in (('GXPosition3f32', 'x, y, z'), ('GXNormal3f32', 'x, y, z'), ('GXParam3f32', 'x, y, z')):
+    a = 'void %s(f32 x, f32 y, f32 z) { GXPC_PutF32(x); GXPC_PutF32(y); GXPC_PutF32(z); }' % name
+    if s.count(a) != 1: sys.exit('gx_vert.cpp: ' + name)
+    s = s.replace(a, 'void %s(f32 x, f32 y, f32 z) { GXPC_Put3F32(x, y, z); }' % name)
+for a, b in (('void GXTexCoord2f32(f32 s, f32 t) { GXPC_PutF32(s); GXPC_PutF32(t); }', 'void GXTexCoord2f32(f32 s, f32 t) { GXPC_Put2F32(s, t); }'),
+             ('void GXPosition2f32(f32 x, f32 y) { GXPC_PutF32(x); GXPC_PutF32(y); }', 'void GXPosition2f32(f32 x, f32 y) { GXPC_Put2F32(x, y); }'),
+             ('{ GXPC_Put8(r); GXPC_Put8(gg); GXPC_Put8(b); GXPC_Put8(a); }', '{ GXPC_Put32(uint32_t(r) << 24 | uint32_t(gg) << 16 | uint32_t(b) << 8 | a); }')):
+    if s.count(a) != 1: sys.exit('gx_vert.cpp: ' + a)
+    s = s.replace(a, b)
+open(p, 'w', encoding='utf-8').write(s)
+# A drawing starts so that its vertices are at a multiple of eight
+edit('platform/gx/src/gx_api.cpp', ('    GXPC_Write8(uint8_t(type | fmt));\n    GXPC_Write16(nverts);\n',
+     """    if (!s_recording && !getPipeRedirect()) {
+        *reinterpret_cast<uint64_t*>(gameNext(8)) = uint64_t(uint8_t(type | fmt)) << 16 | nverts;
+        return;
+    }
+    GXPC_Write8(uint8_t(type | fmt));
+    GXPC_Write16(nverts);
+"""))
+edit('platform/gx/src/gx_fifo.cpp', ("""                p += 24;
+                continue;
+            }
+""", """                p += 24;
+                continue;
+            }
+            if (!head && (v >> 16) - 0x80u < 0x40u) { p += 5; avail -= 5; }
+"""))

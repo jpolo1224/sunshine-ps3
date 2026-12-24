@@ -15,7 +15,7 @@ struct Again {
     AgainReg bp[256], xf[XF_REG_COUNT], cp[28], kreg[8];
     alignas(16) uint8_t rest[4096];
 };
-struct Seen { bool bp[256], xf[XF_REG_COUNT], cp[2], kreg[8]; uint32_t bpV[256], xfV[XF_REG_COUNT], cpV[2], kregV[8]; uint32_t restBytes; alignas(16) uint8_t rest[4096]; };
+struct Seen { uint32_t formats; bool bp[256], xf[XF_REG_COUNT], cp[2], kreg[8]; uint32_t bpV[256], xfV[XF_REG_COUNT], cpV[2], kregV[8]; uint32_t restBytes; alignas(16) uint8_t rest[4096]; };
 Again* s_agains[4];
 
 bool look(const uint8_t* p, uint32_t n, Seen& s) {
@@ -41,9 +41,12 @@ bool look(const uint8_t* p, uint32_t n, Seen& s) {
             i += 5;
         } else if (op == 0x08 && left >= 6) {
             const uint8_t r = p[i + 1];
-            if ((r & 0xF0) != CP_MATIDX_A && (r & 0xF0) != CP_MATIDX_B) return false;
-            const int k = (r & 0xF0) == CP_MATIDX_B;
-            s.cp[k] = true; s.cpV[k] = word(p + i + 2);
+            const uint32_t kind = r & 0xF0;
+            // the formats of the vertices go over again before the next drawing
+            if (kind == CP_VCD_LO || kind == CP_VCD_HI) s.formats |= 0x100;
+            else if (kind == CP_VAT_A || kind == CP_VAT_B || kind == CP_VAT_C) s.formats |= 1u << (r & 7);
+            else if (kind == CP_MATIDX_A || kind == CP_MATIDX_B) { const int k = kind == CP_MATIDX_B; s.cp[k] = true; s.cpV[k] = word(p + i + 2); }
+            else return false;
             i += 6;
         } else if (op == 0x10 && left >= 5) {
             const uint32_t h = word(p + i + 1), count = (h >> 16) + 1, addr = h & 0xFFFF, bytes = 5 + count * 4;
@@ -113,7 +116,8 @@ bool findOut(Again& a) {
     a.cullMode = after[0].cullMode;
     a.lineWidth = after[0].lineWidth; a.pointSize = after[0].pointSize;
     if (after[0].lineWidth != after[1].lineWidth || after[0].pointSize != after[1].pointSize) a.lineWidth = a.pointSize = 0;  // left alone
-    a.formats = dirty[0];
+    if (seen[0].formats != seen[1].formats) return false;
+    a.formats = dirty[0] | seen[0].formats;
     for (uint32_t r = 0; r < 256; r++) {
         if (seen[0].bp[r] != seen[1].bp[r]) return false;
         if (seen[0].bp[r] && !put(a.bp, a.bps, r, seen[0].bpV[r], seen[1].bpV[r], 0xFFFFFF)) return false;
@@ -157,7 +161,7 @@ void drawAgain(uint32_t which, uint32_t, uint32_t) {
 }
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void port_gx_again(void (*fn)(void)) {
-    if (s_recording || getPipeRedirect() || onDrawing()) { fn(); return; }  // drawing it itself: nothing to hand over
+    if (s_recording || getPipeRedirect() || onDrawing()) { fn(); return; }  // from the drawing's own thread: as it is
     Again* a = nullptr;
     for (Again*& p : s_agains) {
         if (!p) {
@@ -179,4 +183,14 @@ extern "C" void port_gx_again(void (*fn)(void)) {
     if (a->lineWidth) { s.lineWidth = a->lineWidth; s.pointSize = a->pointSize; }
     g_formats |= a->formats;
     drawingCall(drawAgain, uint32_t(uintptr_t(a)));
+}
+// The numbers of a shape's matrices, for the vertices and for the lights: as written by hand, the game's side does not note them
+extern "C" int port_gx_matrices(uint32_t a, uint32_t b) {
+    if (s_recording || getPipeRedirect()) return 0;
+    uint64_t* const p = reinterpret_cast<uint64_t*>(gameNext(32));
+    p[0] = uint64_t(0x0800u | CP_MATIDX_A) << 32 | a;
+    p[1] = uint64_t(0x0800u | CP_MATIDX_B) << 32 | b;
+    p[2] = uint64_t(0x10) << 32 | 1u << 16 | (XF_REG_BASE + XFR_MATIDX_A);
+    p[3] = uint64_t(a) << 32 | b;
+    return 1;
 }

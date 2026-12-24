@@ -1,0 +1,56 @@
+diff -ru a/libs/JSystem/src/JRenderer.cpp b/libs/JSystem/src/JRenderer.cpp
+--- a/libs/JSystem/src/JRenderer.cpp	2026-12-24 10:14:24
++++ b/libs/JSystem/src/JRenderer.cpp	2026-12-24 10:14:24
+@@ -347,11 +347,19 @@
+ 	J3DGDWriteBPCmd(regBG);
+ }
+ 
++#ifdef TARGET_PC
++extern "C" int port_gx_matrices(u32 a, u32 b);
++#endif
+ void JRNLoadCurrentMtx(u32 pn, u32 t0, u32 t1, u32 t2, u32 t3, u32 t4, u32 t5,
+                        u32 t6, u32 t7)
+ {
+ 	u32 regA = CP_MTX_REG_A(pn, t0, t1, t2, t3);
+ 	u32 regB = CP_MTX_REG_B(t4, t5, t6, t7);
++
++#ifdef TARGET_PC // in one go (ps3/src/gx_again.inc)
++	if (port_gx_matrices(regA, regB))
++		return;
++#endif
+ 
+ 	GXCmd1u8(GX_CMD_LOAD_CP_REG);
+ 	GXCmd1u8(CP_MTX_REG_A_ID);
+diff -ru a/src/Camera/cameralib.cpp b/src/Camera/cameralib.cpp
+--- a/src/Camera/cameralib.cpp	2026-12-24 10:14:24
++++ b/src/Camera/cameralib.cpp	2026-12-24 10:14:24
+@@ -236,6 +236,12 @@
+ 	bool result = false;
+ 
+ 	if (param_3.y != 0.0f || param_3.x != 0.0f || param_3.z != 0.0f) {
++#ifdef TARGET_PC // farther off than its corners: outside however it is turned
++		const f32 far = param_4.x * param_4.x * 0.25f + param_4.y * param_4.y
++		                + param_4.z * param_4.z * 0.25f;
++		if (dx * dx + dy * dy + dz * dz > far * 1.02f + 1.0f)
++			return false;
++#endif
+ 		if (param_3.z != 0.0f) {
+ 			s16 zAngle = CLBDegToShortAngle(-param_3.z);
+ 			f32 cosZ   = JMASCos(zAngle);
+diff -ru a/src/Strategic/MirrorActor.cpp b/src/Strategic/MirrorActor.cpp
+--- a/src/Strategic/MirrorActor.cpp	2026-12-24 10:14:24
++++ b/src/Strategic/MirrorActor.cpp	2026-12-24 10:14:24
+@@ -51,6 +51,13 @@
+ 		return;
+ 	}
+ 
++#ifdef TARGET_PC // Mario is at no mirror: the answer is no wherever this is
++	if (!gpMirrorModelManager->isUnk18Present() && !(unk1A & 0x24)) {
++		unk18 = 0;
++		return;
++	}
++#endif
++
+ 	MtxPtr mtx = unk10->getAnmMtx(0);
+ 	JGeometry::TVec3<f32> local_18;
+ 	if (!(unk1A & 4)) {
