@@ -237,7 +237,9 @@ h = h.replace(a, """extern struct GXPC_PipeState { uint8_t* buf; uint32_t len, f
 #define GXPC_PipeLen GXPC_Pipe.len
 #define GXPC_PipeFast GXPC_Pipe.fast
 """)
-# A float goes from its register straight to the stream: by way of a whole number the Cell waits some fifty cycles
+# A float goes from its register straight to the stream: by way of a whole number the Cell waits some fifty cycles.
+# Only where its place is a multiple of four: anywhere else a PS3 stops the program (an emulator does not), so after
+# positions of two bytes or colours of three it goes as a whole number
 a = """static inline void GXPC_PutF32(float v) {
     union { float f; uint32_t u; } b;
     b.f = v;
@@ -248,12 +250,12 @@ if h.count(a) != 1: sys.exit('gx_pc.h: the float writer is not as expected')
 h = h.replace(a, """typedef float __attribute__((may_alias)) GXPC_Float;
 static inline void GXPC_PutF32(float v) {
     const uint32_t n = GXPC_PipeLen;
-    if (n + 4 <= GXPC_PipeFast) { *(GXPC_Float*)(GXPC_PipeBuf + n) = v; GXPC_PipeLen = n + 4; }
+    if (n + 4 <= GXPC_PipeFast && !(n & 3)) { *(GXPC_Float*)(GXPC_PipeBuf + n) = v; GXPC_PipeLen = n + 4; }
     else GXPC_WriteF32(v);
 }
 static inline void GXPC_Put2F32(float x, float y) {
     const uint32_t n = GXPC_PipeLen;
-    if (n + 8 <= GXPC_PipeFast) {
+    if (n + 8 <= GXPC_PipeFast && !(n & 3)) {
         GXPC_Float* const p = (GXPC_Float*)(GXPC_PipeBuf + n);
         p[0] = x; p[1] = y;
         GXPC_PipeLen = n + 8;
@@ -261,7 +263,7 @@ static inline void GXPC_Put2F32(float x, float y) {
 }
 static inline void GXPC_Put3F32(float x, float y, float z) {
     const uint32_t n = GXPC_PipeLen;
-    if (n + 12 <= GXPC_PipeFast) {
+    if (n + 12 <= GXPC_PipeFast && !(n & 3)) {
         GXPC_Float* const p = (GXPC_Float*)(GXPC_PipeBuf + n);
         p[0] = x; p[1] = y; p[2] = z;
         GXPC_PipeLen = n + 12;
