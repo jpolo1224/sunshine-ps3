@@ -1512,6 +1512,16 @@ struct Count { uint32_t frame, triangles, when, since; };
 static Count s_counts[2][64];
 static int s_countSlot = -1;
 static uint32_t s_countFrame = ~0u, s_lastCount;
+// For the log: what came back from the RSX about goop
+static struct { uint32_t counts, none, least = ~0u, most, back, refused, had, has, lost; } s_goop;
+static void tellGoop() {
+    if (!s_goop.counts && !s_goop.back && !s_goop.refused && !s_goop.lost) return;
+    uint32_t whole = 0;
+    for (const auto& m : s_maps) whole += m.second.whole;
+    port_log("[goop] %u maps, %u whole; %u came back, %u refused (%u of %u pixels), %u no longer the same; %u counts, %u of nothing, %u to %u pixels\n",
+        unsigned(s_maps.size()), whole, s_goop.back, s_goop.refused, s_goop.has, s_goop.had, s_goop.lost, s_goop.counts, s_goop.none, s_goop.counts ? s_goop.least : 0, s_goop.most);
+    s_goop = {};
+}
 // Nothing seen may be a drawing an emulator left out while it built the shader, so in the first second of a count
 // it is much, not nothing: the game raises what stands on goop that is gone.
 extern "C" {
@@ -1544,6 +1554,7 @@ uint32_t pixMetricRead() {
     c.since = same ? before.since : c.frame;
     const uint32_t seen = same ? rsx_count_get((half ^ 1) * 64 + slot, before.when) : rsx_count_get(half * 64 + slot, c.when);
     const uint32_t n = uint32_t(seen / (s_scale * s_scale * std::max(s_samples, 1u)) + 0.5f);
+    s_goop.counts++; s_goop.none += !n; s_goop.least = std::min(s_goop.least, n); s_goop.most = std::max(s_goop.most, n);
     if (!n && s_countedTriangles && !port_count_believe && c.frame - c.since < 60) return s_lastCount = 1 << 20;
     return s_lastCount = n + s_countedTriangles * 4;
 }
@@ -1576,7 +1587,7 @@ static void putBack(const Arriving& a) {
     if (it == s_maps.end()) return;
     std::vector<uint8_t>& last = it->second.last;
     const uint32_t bytes = uint32_t(a.w * a.h);
-    if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); return; }  // the game has put something there itself
+    if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); s_goop.lost++; return; }  // the game has put something there itself
     if (!it->second.whole) {
         uint32_t had = 0, has = 0;
         for (int y = 0; y < a.h; y++) {
@@ -1590,8 +1601,9 @@ static void putBack(const Arriving& a) {
             }
         }
         it->second.whole = has * 10 >= had * 9;
-        if (!it->second.whole) return;
+        if (!it->second.whole) { s_goop.refused++; s_goop.had = had; s_goop.has = has; return; }
     }
+    s_goop.back++;
     const bool first = last.size() != bytes;
     if (first) last.resize(bytes);
     for (int y = 0; y < a.h; y++) {
@@ -1784,6 +1796,7 @@ static void countFrame() {
     vertices += s_frameVertices;
     copies += s_frameCopies;
     s_frameDraws = s_frameVertices = s_frameCopies = 0;
+    if (g_displayFrames % 600 == 0) tellGoop();
     if (g_displayFrames > 5 && g_displayFrames % 3600) return;
     const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 3600 ? 3595 : 3600) : 1;
     port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
