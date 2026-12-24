@@ -353,9 +353,10 @@ bool read_host(const std::string& path, std::vector<u8>& out)
 			added += (size_t)st.st_size + 32;
 	}
 	const auto room = [&](size_t bytes) {
-		void* volatile t = malloc(bytes); // volatile: or the compiler leaves both out
+		void* t       = ps3_pages(bytes);
 		const bool ok = t != nullptr;
-		free(t);
+		if (ok)
+			ps3_pages_free(t);
 		if (!ok)
 			port_log("[dvd] %s: no room for its %u KB, the disc's is used; %u KB free\\n", d.name.c_str(), (unsigned)(bytes >> 10), ps3_free_kb());
 		return ok;
@@ -386,7 +387,40 @@ bool read_host(const std::string& path, std::vector<u8>& out)
 		kept += g_patches[e].built.capacity();
 	port_log("[dvd] %s in another language, %u KB; %u kept, %u KB in all, %u KB free\\n", d.name.c_str(), (unsigned)(p.built.size() >> 10), (unsigned)g_patched_recent.size(), (unsigned)(kept >> 10), ps3_free_kb());
 '''),
-     ('#include <mutex>\n', '#include <mutex>\nunsigned ps3_free_kb(void);  // ps3_main.cpp\n'))
+     ('#include <mutex>\n', '''#include <mutex>
+#include <new>
+#include "ps3_port.h"
+// Files of many MB are not taken from the heap (ps3_pages)
+template <class T> struct Pages {
+	typedef T value_type;
+	enum { BIG = 256 << 10 };
+	Pages() {}
+	template <class U> Pages(const Pages<U>&) {}
+	T* allocate(size_t n)
+	{
+		void* p = n * sizeof(T) >= BIG ? ps3_pages(n * sizeof(T)) : malloc(n * sizeof(T));
+		if (!p)
+			throw std::bad_alloc();
+		return static_cast<T*>(p);
+	}
+	void deallocate(T* p, size_t n)
+	{
+		if (n * sizeof(T) >= BIG)
+			ps3_pages_free(p);
+		else
+			free(p);
+	}
+	bool operator==(const Pages&) const { return true; }
+	bool operator!=(const Pages&) const { return false; }
+};
+typedef std::vector<unsigned char, Pages<unsigned char>> Bytes;
+'''))
+p = P + '/platform/dvd/dvd.cpp'; s = open(p, encoding='utf-8').read()
+s = s.replace('std::vector<u8>', 'Bytes')
+for a in ('u32 offset, Bytes& data);', '\tBytes data;\n\t'):  # these go to the sound
+    if s.count(a) < 1: sys.exit('dvd.cpp: ' + a)
+i = s.index('void port_dtk_prepare('); s = s[:i] + s[i:].replace('Bytes', 'std::vector<u8>')
+open(p, 'w', encoding='utf-8').write(s)
 # The game's clock keeps step with the screen
 edit('platform/vi/vi.cpp', ('\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n',
      '\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n\t\tif (speed <= 1)\n\t\t\tt.tv_nsec += ps3_refresh_nudge((int64_t)t.tv_sec * 1000000000 + t.tv_nsec, period_ns);\n'))

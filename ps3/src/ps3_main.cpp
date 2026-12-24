@@ -25,6 +25,15 @@ unsigned ps3_free_kb(void) {
     lv2syscall1(352, (u64)(uintptr_t)&m);
     return m.avail >> 10;
 }
+// Memory straight from the system, in pages of 64 KB: given back, it is all there again. What the heap gets it keeps, and
+// blocks of many MB, each of another size, leave it full of holes.
+void* ps3_pages(size_t size) {
+    u32 at = 0;
+    lv2syscall3(348, (size + 0xFFFF) & ~(size_t)0xFFFF, 0x200, (u64)(uintptr_t)&at);
+    const s32 r = (s32)p1;
+    return r ? NULL : (void*)(uintptr_t)at;
+}
+void ps3_pages_free(void* p) { lv2syscall1(349, (u64)(uintptr_t)p); }
 static s32 lv2_allocate_address(u64 size, u64 flags, u64 align, u32* at) {
     lv2syscall4(330, size, flags, align, (u64)(uintptr_t)at);
     return_to_user_prog(s32);
