@@ -15,6 +15,7 @@ void port_log(const char* fmt, ...);
 #include <vector>
 #include <ppu-lv2.h>
 #include <unistd.h>
+#include <cstdio>
 #include "sms_gx/gx_pc.h"
 #include "gx_game.h"
 namespace gx {
@@ -73,10 +74,12 @@ static void consumeNext() {
     consume(s_blocks[at % BLOCKS].data, s_sizes[at % BLOCKS]);
     s_got.store(at + 1, std::memory_order_release);
 }
+static uint32_t s_slower;  // debug/slow_draw.txt: so many microseconds more for each block, to have the drawing fall behind the game
 static void* drawing(void*) {
     for (;;) {
         while (s_got.load(std::memory_order_relaxed) != s_put.load(std::memory_order_acquire)) {
             Timed timed(T_COMMANDS);
+            if (s_slower) usleep(s_slower);
             consumeNext();
             s_done.ring();
         }
@@ -88,6 +91,12 @@ bool onDrawing() { return s_threaded && pthread_equal(pthread_self(), s_thread);
 void drawingStart() {
     const char* e = getenv("SMS_DRAW_THREAD");
     if (s_threaded || (e && e[0] == '0')) { port_log("[gx] the game's thread draws\n"); return; }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/slow_draw.txt", "r")) {
+        unsigned n = 0;
+        if (fscanf(f, "%u", &n) == 1) s_slower = n;
+        fclose(f);
+        port_log("[gx] the drawing takes %u us more for each block\n", s_slower);
+    }
     if (!s_work.make() || !s_done.make()) { port_log("[gx] no semaphore, the game's thread draws\n"); return; }
     pthread_attr_t a;
     pthread_attr_init(&a);
