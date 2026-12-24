@@ -318,8 +318,14 @@ static TexView s_white;
 
 // The maps of where goop is. The game makes each from the one before, so a single draw that is left out, as emulators do
 // while they compile a shader, would empty it for good: until one has come back whole, the game's own is drawn with.
-// One that lost more than the game cleaned in it is not kept either: the last good one is drawn with again.
-struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; uint32_t cleaned, refusals; };
+// One that lost goop where the game cleaned nothing is not kept either: the last good one is drawn with again.
+struct Cleaned {
+    struct Spot { int x0, y0, x1, y1; };
+    std::vector<Spot> spots;        // where water and the like cleaned
+    const uint8_t* high = nullptr;  // the map's heights, when what is above 200 was cleaned: no goop can be there
+    bool all = false;
+};
+struct Map { int w, h; uint32_t frame; std::vector<uint8_t> last; bool whole; uint32_t refusals; Cleaned cleaned; };
 static std::unordered_map<const void*, Map> s_maps;
 static bool notYetWhole(const void* p) { auto it = s_maps.find(p); return it != s_maps.end() && !it->second.whole; }
 
@@ -1568,7 +1574,8 @@ uint32_t pixMetricRead() {
 
 // ---- copies the game reads: the maps of where goop is, which it looks at to see what is under a foot. Each is packed
 // four to a pixel, brought to main memory, and put where the game has it when it has arrived, two frames later.
-struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; uint32_t cleaned; };
+static uint32_t s_wipeEvery;  // debug/goop_wipe.txt: this many pictures apart the map is emptied, as a drawing that went wrong does
+struct Arriving { uint8_t* dest; const uint8_t* from; uint32_t pitch, clock, frame; int w, h; Cleaned cleaned; };
 static std::vector<Arriving> s_arriving;
 static uint32_t s_packed;
 static FpEntry s_packFp;
@@ -1588,20 +1595,30 @@ static void bringBack(uint8_t* dest, float left, float top, int w, int h) {
     rsx_room();
     const uint8_t* from = rsx_bring_back(s_packed, pitch, w / 4, h);
     if (!from) return;
-    s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h, it->second.cleaned});
-    it->second.cleaned = 0;
+    s_arriving.push_back(Arriving{dest, from, pitch, writeClock(), g_displayFrames, w, h, std::move(it->second.cleaned)});
+    it->second.cleaned = Cleaned();
 }
-// Spots that are clean now and were not in the last good map. What fades does so by a few steps a picture.
-static uint32_t lostSpots(const Arriving& a, const std::vector<uint8_t>& last, uint32_t* left) {
+// Spots that are clean now, were not in the last good map, and are not where the game cleaned. What fades does so by a
+// few steps a picture.
+static uint32_t lostSpots(const Arriving& a, const std::vector<uint8_t>& last) {
+    const Cleaned& c = a.cleaned;
+    if (c.all) return 0;
     uint32_t lost = 0;
-    *left = 0;
     for (int y = 0; y < a.h; y++) {
         const uint8_t* n = a.from + y * a.pitch;
         const uint8_t* l = &last[y * a.w];
         for (int x = 0; x < a.w; x += 8) {
             const uint64_t was = *reinterpret_cast<const Eight*>(l + x), is = *reinterpret_cast<const Eight*>(n + x);
             if (was == is) continue;
-            for (int i = x; i < x + 8; i++) { lost += l[i] >= 100 && n[i] + 60 < l[i]; *left += n[i] >= 100; }
+            for (int i = x; i < x + 8; i++) {
+                if (l[i] < 100 || n[i] + 60 >= l[i]) continue;
+                bool meant = c.high && c.high[(y >> 2) * 4 * a.w + (y & 3) * 8 + (i >> 3) * 32 + (i & 7)] > 200;
+                for (size_t k = 0; k < c.spots.size() && !meant; k++) {
+                    const Cleaned::Spot& q = c.spots[k];
+                    meant = i >= q.x0 && i < q.x1 && y >= q.y0 && y < q.y1;
+                }
+                lost += !meant;
+            }
         }
     }
     return lost;
@@ -1621,18 +1638,18 @@ static void putBack(const Arriving& a) {
     if (!unwrittenSince(a.dest, bytes, a.clock)) { last.clear(); s_goop.lost++; return; }  // the game has put something there itself
     if (last.size() == bytes) {
         Map& m = it->second;
-        uint32_t left;
-        const uint32_t lost = lostSpots(a, last, &left);
-        if (lost > a.cleaned + 32 && m.refusals < 90) {
+        const uint32_t lost = lostSpots(a, last);
+        if (s_wipeEvery && a.frame % s_wipeEvery == 0 && lost <= 32) port_log("[goop] picture %u was wiped, %u spots gone: kept\n", a.frame, lost);
+        if (lost > 32 && m.refusals < 90) {
             if (m.whole) {
                 static uint32_t said;
-                if (said++ < 40) port_log("[goop] picture %u: %u spots gone, %u cleaned, %u of the changed ones left, %d x %d, %.2f, %u samples: the last good map is used\n",
-                                          a.frame, lost, a.cleaned, left, s_pixW, s_pixH, double(s_scale), std::max(s_samples, 1u));
+                if (said++ < 60) port_log("[goop] picture %u: %u spots gone that nothing cleaned (%u cleaned%s), %d x %d, %u samples: the last good map is used\n",
+                                          a.frame, lost, unsigned(a.cleaned.spots.size()), a.cleaned.high ? ", a boss's paint" : "", s_pixW, s_pixH, std::max(s_samples, 1u));
                 dropTexturesOf(a.dest);  // made from the memory as it was once
             }
             m.whole = false;
             m.refusals++;
-            s_goop.refused++; s_goop.had = lost; s_goop.has = a.cleaned;
+            s_goop.refused++; s_goop.had = lost; s_goop.has = 0;
             return;
         }
         m.whole = true;
@@ -1679,8 +1696,6 @@ static void putArrived() {
     }
     s_arriving.resize(n);
 }
-
-static uint32_t s_wipeEvery;  // debug/goop_wipe.txt: this many pictures apart the map is emptied, as a drawing that went wrong does
 
 // The screen's rectangle in its pixels, and the whole ones it is made of
 struct Part { float x, y, w, h; int x0, y0, x1, y1; };
@@ -2063,20 +2078,27 @@ void GXPC_HudPieceEnd(void) { drawingCall([](uint32_t, uint32_t, uint32_t) { now
 }
 
 extern "C" {
-// A map is about to be drawn: how many spots the game may clean in it
-static void nowGoopCleaned(const void* map, uint32_t spots) {
-    auto it = gx::s_maps.find(map);
-    if (it != gx::s_maps.end()) it->second.cleaned = std::min(it->second.cleaned + std::min(spots, 1u << 24), 1u << 24);
+// What the game cleans in a map as it is drawn: a square around x, z, of size 0xFFFF for all of it
+static void nowGoopCleaned(uint32_t map, uint32_t at, uint32_t size) {
+    auto it = gx::s_maps.find(reinterpret_cast<const void*>(uintptr_t(map)));
+    if (it == gx::s_maps.end()) return;
+    gx::Cleaned& c = it->second.cleaned;
+    if (size >= 0xFFFF || c.spots.size() >= 4096) { c.all = true; return; }
+    const int x = int16_t(at >> 16), z = int16_t(at), half = int(size / 2) + 1;
+    c.spots.push_back(gx::Cleaned::Spot{x - half, z - half, x + half, z + half});
 }
-void port_goop_cleaned(const void* map, unsigned spots) {
-    gx::drawingCall([](uint32_t a, uint32_t b, uint32_t) { nowGoopCleaned(reinterpret_cast<const void*>(uintptr_t(a)), b); }, uint32_t(uintptr_t(map)), spots);
+static void nowGoopHeights(uint32_t map, uint32_t heights, uint32_t) {
+    auto it = gx::s_maps.find(reinterpret_cast<const void*>(uintptr_t(map)));
+    if (it != gx::s_maps.end()) it->second.cleaned.high = reinterpret_cast<const uint8_t*>(uintptr_t(heights));
 }
+void port_goop_cleaned(const void* map, unsigned at, unsigned size) { gx::drawingCall(nowGoopCleaned, uint32_t(uintptr_t(map)), at, size); }
+void port_goop_heights(const void* map, const void* heights) { gx::drawingCall(nowGoopHeights, uint32_t(uintptr_t(map)), uint32_t(uintptr_t(heights))); }
 static void nowSetNativeCopy(const void* dest, int w, int h) {
     for (auto it = gx::s_maps.begin(); it != gx::s_maps.end();) {  // those of a stage that has been left
         if (it->first == dest || (it->second.frame && gx::g_displayFrames - it->second.frame > 300)) it = gx::s_maps.erase(it);
         else ++it;
     }
-    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false, 0, 0};
+    if (w > 0 && h > 0) gx::s_maps[dest] = gx::Map{w, h, 0, std::vector<uint8_t>(), false, 0, gx::Cleaned()};
 }
 void GXPC_SetNativeCopy(const void* dest, int w, int h) {
     gx::drawingCall([](uint32_t a, uint32_t b, uint32_t c) { nowSetNativeCopy(reinterpret_cast<const void*>(uintptr_t(a)), int(b), int(c)); }, uint32_t(uintptr_t(dest)), uint32_t(w), uint32_t(h));

@@ -1,36 +1,57 @@
-Reason: port: the drawing knows how much the game cleans, and puts back goop that goes without that
+Reason: port: goop that may stay does not depend on the alpha test, and what goes without being cleaned is put back
 --- a/src/Map/PollutionCount.cpp	2026-12-24 14:52:20
-+++ b/src/Map/PollutionCount.cpp	2026-12-24 14:52:20
-@@ -682,6 +682,9 @@
++++ b/src/Map/PollutionCount.cpp	2026-12-24 15:03:39
+@@ -638,7 +638,14 @@
+ 	                GX_CA_ZERO);
+ 	GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_COMP_RGB8_GT, GX_TB_ZERO,
+ 	                GX_CS_SCALE_1, 1, GX_TEVPREV);
++#ifdef TARGET_PC
++	// As it was, only the alpha test kept the goop that may stay. Now what is not
++	// cleaned is left as it is, whether or not its pixels are dropped.
++	GXSetTevKAlphaSel(GX_TEVSTAGE0, GX_TEV_KASEL_1);
++	GXSetBlendMode(GX_BM_BLEND, GX_BL_ZERO, GX_BL_INVSRCALPHA, GX_LO_NOOP);
++#else
+ 	GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ZERO, GX_LO_NOOP);
++#endif
+ 	GXSetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_GREATER, 0);
+ 
+ 	u32 w = mLayers[param_1]->getPollutionImage()->width;
+@@ -682,6 +689,11 @@
  // over a pos fork, and a tex-stamp binder. texSize[2] is the documented
  // last-8-bytes carrier (frame-gaps.md); it names the width/height pair the
  // inlined draw path consumes.
 +#ifdef TARGET_PC
-+extern "C" void port_goop_cleaned(const void* map, unsigned spots);  // ps3/src/gx_rsx.cpp
++// ps3/src/gx_rsx.cpp: what is cleaned in a map, so that goop that goes without it can be put back
++extern "C" void port_goop_cleaned(const void* map, unsigned at, unsigned size);
++extern "C" void port_goop_heights(const void* map, const void* heights);
 +#endif
  void TPollutionCounterLayer::countTexDegree(int layer_index)
  {
  	u32 texSize[2];
-@@ -698,6 +701,24 @@
+@@ -698,6 +710,28 @@
  	}
  
  	ReInitializeGX();
 +#ifdef TARGET_PC
 +	{
-+		const ResTIMG* map = mLayers[layer_index]->getPollutionImage();
-+		u32 spots = mJointObjStampTaskNum || mModelStampTaskNum ? 1 << 24 : 0;
++		const TPollutionLayer* layer = mLayers[layer_index];
++		const ResTIMG* img           = layer->getPollutionImage();
++		const u8* map                = (const u8*)img + img->imageDataOffset;
++		for (int i = 0; i < mJointObjStampTaskNum; ++i)
++			if (mJointObjStampTaskQueue[i].mLayerIdx == layer_index
++			    && mJointObjStampTaskQueue[i].unk0 == 0)
++				port_goop_cleaned(map, 0, 0xFFFF);
 +		for (int i = 0; i < mTexStampNum; ++i) {
 +			if (mTexStamps[i].mStampType != 0)
 +				continue;
 +			for (int k = 0; k < mTexStamps[i].mTaskNum; ++k) {
 +				const TPollutionLayerTaskInfo& task = mTexStamps[i].mTaskQueue[k];
-+				u32 size = task.mSize + 2;
 +				if (task.mLayerIdx == layer_index)
-+					spots += size < 4096 ? size * size : 1 << 24;
++					port_goop_cleaned(map, (unsigned)task.mX << 16 | task.mZ, task.mSize);
 +			}
 +		}
-+		if (spots)
-+			port_goop_cleaned((const u8*)map + map->imageDataOffset, spots);
++		if (mLayerModelStampTaskNum[layer_index] != 0)
++			port_goop_heights(map, countGetHeightMap(layer));
 +	}
 +#endif
  	drawJointObjStamp(layer_index);
