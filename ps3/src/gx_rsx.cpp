@@ -312,6 +312,7 @@ static std::unordered_map<TexKey, TexEntry, KeyHash<TexKey>, KeyEq<TexKey>> s_te
 static std::unordered_map<const void*, Copy> s_copies;
 static std::vector<std::pair<void*, uint32_t>> s_old;  // freed two frames later, when nothing draws with them
 static uint32_t s_gen = 1;
+static uint32_t s_serial = 1;  // goes up when a texture is dropped or a copy comes or goes
 static bool s_texChanged = true;
 static TexView s_white;
 
@@ -710,7 +711,6 @@ static uint32_t aniso() { return s_aniso >= 16 ? 7 << 4 : s_aniso >= 8 ? 4 << 4 
 
 // What a map was found to be, while nothing about it has changed
 static struct Found { uint32_t mode0, mode1, img0, tlut, gen, serial; const uint8_t* ptr; TexEntry* e; } s_found[8];
-static uint32_t s_serial = 1;  // goes up when a texture is dropped or a copy comes or goes
 static void bindMap(int map, uint32_t* outW, uint32_t* outH) {
     const uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)], mode1 = g.bp[bpTexReg(BP_TX_MODE1, map)],
                    img0 = g.bp[bpTexReg(BP_TX_IMAGE0, map)], tr = g.bp[bpTexReg(BP_TX_TLUT, map)];

@@ -519,3 +519,22 @@ edit('platform/gx/src/gx_fifo.cpp', ('#include "gx_thread.h"\nnamespace gx {', '
 """), ('                markXfMemDirty();\n', '                markXfMem(addr, 1);\n'),
      ('                g.xfReg[r] = v;\n', '                g.xfReg[r] = v;\n                g_changed |= kChangedBy.xf[r];\n'),
      ('    memset(&g, 0, sizeof(g));\n', '    memset(&g, 0, sizeof(g));\n    g_changed = ~0u;\n    markXfMem(0, XF_MEM_WORDS);\n'))
+
+# A material's list sets mostly what is set already: that is seen without a call
+edit('platform/gx/src/gx_fifo.cpp', ('        case 0x61: writeBP(s.v); break;\n        case 0x10:\n', """        case 0x61:
+            if (s.reg && g.bp[s.v >> 24] == (s.v & 0xFFFFFF) && g.bpMask == 0xFFFFFF) break;
+            writeBP(s.v);
+            break;
+        case 0x10:
+            if (s.n == 1 && uint32_t(s.a) - XF_REG_BASE < XF_REG_COUNT && g.xfReg[s.a - XF_REG_BASE] == e.words[s.v]) break;
+"""))
+cut('platform/gx/src/gx_fifo.cpp', '        } else if (op == 0x61) {\n            len = 5;\n            if (avail < len) return false;\n', '            s.v = be32(p + 1);\n', """        } else if (op == 0x61) {
+            len = 5;
+            if (avail < len) return false;
+            {   // one that is nothing but a number kept
+                const uint32_t r = p[1];
+                s.reg = !(r == BP_MASK || r == BP_COPY_EXEC || r == BP_PE_TOKEN || r == BP_PE_TOKEN_INT || r == BP_DRAWDONE || r == BP_LOADTLUT1 ||
+                          r == BP_TEXINVALIDATE || r == BP_COPY_DST || (r >= BP_TEV_REG && r < BP_TEV_REG + 8) ||
+                          (r & 0xDC) == BP_TX_IMAGE3);
+            }
+""")
