@@ -18,6 +18,12 @@
 #include "ps3_time.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
+#ifdef __ALTIVEC__
+#include <altivec.h>
+#undef vector
+#undef pixel
+#undef bool
+#endif
 extern "C" void port_log(const char* fmt, ...);
 extern "C" void ps3_settings_load(void);
 extern "C" void port_irq_check(void);  // lets events and more important threads in
@@ -415,6 +421,26 @@ static bool ownLevels(const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, 
     return n && sum / n > 14.0f;
 }
 
+// A film's picture, or any other in shades of grey: eight texels at a time, straight to where the RSX reads them.
+// Each row of a block is 8 of the 32 bytes; every byte is all four parts of its texel.
+static void greyRows(const uint8_t* src, uint32_t w, uint32_t h, uint32_t* out) {
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t* b = src + (y >> 2) * 4 * w + (y & 3) * 8;
+        uint32_t* const end = out + w;
+#ifdef __ALTIVEC__
+        const uint8_t* const pair = b - (y & 1) * 8;
+        for (uint32_t at = 0; out < end; out += 8, at += 32) {
+            __builtin_prefetch(pair + at + 256);
+            const __vector unsigned char two = vec_ld(at, pair), one = y & 1 ? vec_mergel(two, two) : vec_mergeh(two, two);
+            vec_st(vec_mergeh(one, one), 0, reinterpret_cast<unsigned char*>(out));
+            vec_st(vec_mergel(one, one), 16, reinterpret_cast<unsigned char*>(out));
+        }
+#else
+        for (; out < end; b += 32) for (int x = 0; x < 8; x++) *out++ = b[x] * 0x01010101u;
+#endif
+    }
+}
+
 static bool upload(TexEntry& e, const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels, const uint8_t* tlut, uint32_t tlutFmt) {
     static std::vector<uint8_t> buf;
     const bool pow2 = !(w & (w - 1)) && !(h & (h - 1));
@@ -434,6 +460,11 @@ static bool upload(TexEntry& e, const uint8_t* src, uint32_t fmt, uint32_t w, ui
     uint32_t bytes = 0;
     for (uint32_t l = 0; l < levels; l++) bytes += std::max(1u, w >> l) * std::max(1u, h >> l) * 4;
     if (!(e.data = textureRoom(bytes, &offset))) return false;
+    if (fmt == 1 && !pow2 && !(w & 7) && !(h & 3) && !(reinterpret_cast<uintptr_t>(src) & 31) && !(offset & 15)) {
+        greyRows(src, w, h, static_cast<uint32_t*>(e.data));
+        e.view = makeView(offset, F_LINEAR, 1, w, h, w * 4);
+        return true;
+    }
     uint32_t* out = static_cast<uint32_t*>(e.data);
     for (uint32_t l = 0; l < levels; l++) {
         const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
