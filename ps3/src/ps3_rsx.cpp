@@ -9,7 +9,9 @@
 #include <rsx/rsx.h>
 #include <sysutil/video.h>
 #include <sysutil/sysutil.h>
+#include <sys/systime.h>
 #include "ps3_rsx.h"
+#include "ps3_time.h"
 extern "C" void port_log(const char* fmt, ...);
 
 enum { LIBRARY_BYTES = 64 << 10, SEGMENTS = 4, SEGMENT_BYTES = 512 << 10, SEGMENT_START = 1 << 20, BACK_START = 3 << 20, BACK_BYTES = 3 << 19, HOST_BYTES = 6 << 20,
@@ -22,7 +24,7 @@ static uint32_t* s_segment[SEGMENTS];
 static uint32_t s_segmentOffset[SEGMENTS], s_segmentLabel[SEGMENTS];
 static int s_current = SEGMENTS - 1;
 static uint32_t s_label = 1, s_frameLabel[2], s_back;
-enum { SCREENS = 3 };
+enum { SCREENS = 4 };
 static uint32_t s_colour[SCREENS], s_screens = 2, s_screen = 1;  // s_screen: the one drawn into
 static void put_on_screen(void (*meanwhile)());
 static uint8_t* s_ring[2];
@@ -166,12 +168,35 @@ static void flip_done() {
     if (s_refreshes != s_askedAt) next_flip();
 }
 static bool s_lose;
+
+// The game counts refreshes on a clock of its own. Left alone it drifts against the screen's, and at times a picture is
+// shown twice and the next one not at all: so it is moved along, a little at each step, to tick just after the screen does
+static volatile int64_t s_refreshAt;
+static volatile int32_t s_refreshEvery;  // on average, in ns
+static int64_t time_ns() { u64 sec = 0, nsec = 0; sysGetCurrentTime(&sec, &nsec); return int64_t(sec) * 1000000000 + int64_t(nsec); }
+static void note_refresh() {
+    const int64_t now = time_ns(), since = now - s_refreshAt;
+    if (since > 0 && since < 40000000) s_refreshEvery = s_refreshEvery ? s_refreshEvery + (int32_t(since) - s_refreshEvery) / 32 : int32_t(since);
+    s_refreshAt = now;
+}
+long ps3_refresh_nudge(int64_t at, long period) {
+    const int64_t last = s_refreshAt;
+    const int32_t every = s_refreshEvery;
+    if (!last || every < 16300000 || every > 17100000 || period < 16300000 || period > 17100000) return 0;  // a 50 Hz screen, or none yet
+    int64_t off = (at - last - 1000000) % every;
+    if (at - last > 200000000) return 0;
+    if (off < 0) off += every;
+    if (off > every / 2) off -= every;
+    off /= 8;
+    return -long(off > 100000 ? 100000 : off < -100000 ? -100000 : off);
+}
 static void on_flip(const u32) {
     if (s_lose && (s_flips & 63) == 63 && s_flipping) return;
     if (s_late) s_lateDone = true; else flip_done();
 }
 static void on_refresh(const u32) {
     s_refreshes = s_refreshes + 1;
+    note_refresh();
     // not told of for half a second: it never will be (the PS button's menu takes the screen, and the word can get lost)
     if (s_flipping && s_refreshes - s_askedAt > 30) { s_lost = s_lost + 1; flip_done(); }
     next_flip();
@@ -244,6 +269,30 @@ void rsx_target(uint32_t colour, uint32_t pitch, uint32_t depth, uint32_t depthP
     rsxSetSurface(s_ctx, &s);
     rsxSetAntialiasingControl(s_ctx, samples ? 1 : 0, 0, 0, 0xFFFF);
 }
+uint64_t gTimeSpent[T_COUNT], gTimeAt = time_base();
+int gTimeNow;
+uint32_t gTimeChecked;
+void time_picture() {
+    static const char* const kNames[T_COUNT] = {"game", "lists", "draw", "textures", "checks", "copies", "events", "disc", "screen", "idle"};
+    static uint64_t last[T_COUNT], sum[T_COUNT], bad[T_COUNT], worst;
+    static uint32_t pictures, over, twice, checked, badChecked;
+    static const double ms = 1000.0 / double(sysGetTimebaseFrequency());
+    time_to(gTimeNow);
+    uint64_t now[T_COUNT], work = 0;
+    for (int i = 0; i < T_COUNT; i++) { now[i] = gTimeSpent[i] - last[i]; last[i] = gTimeSpent[i]; sum[i] += now[i]; if (i < T_SCREEN) work += now[i]; }
+    if (work > worst) { worst = work; memcpy(bad, now, sizeof bad); badChecked = gTimeChecked; }
+    over += work * ms > 16.6; twice += work * ms > 33.3;
+    checked += gTimeChecked >> 10; gTimeChecked = 0;
+    if (++pictures < 600) return;
+    char line[256]; int n = 0;
+    for (int i = 0; i < T_COUNT; i++) n += snprintf(line + n, sizeof line - n, "%s %.1f%s", kNames[i], double(sum[i]) * ms / pictures, i + 1 < T_COUNT ? ", " : "");
+    port_log("[time] %u pictures, %u took over 16.6 ms, %u over 33.3; ms each: %s; %u KB checked\n", pictures, over, twice, line, checked / pictures);
+    n = 0;
+    for (int i = 0; i < T_COUNT; i++) n += snprintf(line + n, sizeof line - n, "%s %.1f%s", kNames[i], double(bad[i]) * ms, i + 1 < T_COUNT ? ", " : "");
+    port_log("[time] the longest, %.1f ms: %s; %u KB checked\n", double(worst) * ms, line, badChecked >> 10);
+    memset(sum, 0, sizeof sum); worst = 0; pictures = over = twice = checked = 0;
+}
+
 uint32_t rsx_back_buffer() { return s_colour[s_screen]; }
 
 static void put_on_screen(void (*meanwhile)()) {
@@ -256,7 +305,7 @@ static void put_on_screen(void (*meanwhile)()) {
         __asm__ volatile("lwsync" ::: "memory");
         s_queued = s_queued + 1;
     }
-    // One is on the screen, one may wait for its turn, and the next is drawn into the third. A quarter of a second is far
+    // One is on the screen, one is on its way there, one may wait for its turn, and the next is drawn into the fourth. A quarter of a second is far
     // more than that ever takes: then the PS button's menu keeps the screen for itself, and nothing here may stand still
     int next = -1;
     for (int i = 0; (next = free_screen()) < 0 && i < 2500; i++) { if (meanwhile) meanwhile(); usleep(100); }
@@ -270,6 +319,8 @@ static void put_on_screen(void (*meanwhile)()) {
 
 // `meanwhile` runs again and again while this waits for the screen: most of a frame when there is little to draw
 void rsx_show(void (*meanwhile)()) {
+    time_picture();
+    Timed t(T_SCREEN);
     put_on_screen(meanwhile);
     s_back ^= 1;
     if (s_frameLabel[s_back]) wait_label(s_frameLabel[s_back], meanwhile);  // the RSX may still read what this half of the ring holds

@@ -15,6 +15,7 @@
 #include "gx_tev.h"
 #include "gx_text.h"
 #include "ps3_packs.h"
+#include "ps3_time.h"
 #include "ps3_rsx.h"
 #include "sms_gx/gx_pc.h"
 extern "C" void port_log(const char* fmt, ...);
@@ -174,7 +175,12 @@ static VpEntry& vertexProgram(uint32_t fmt, uint32_t scaled, uint32_t* proj) {
         k.chan[i] = g.xfReg[XFR_COLOR0CTRL + i] & 0x7FFF;
         k.chan[2 + i] = g.xfReg[XFR_ALPHA0CTRL + i] & 0x7FFF;
     }
+    static VpKey lastKey;
+    static VpEntry* last;
+    if (last && !memcmp(&k, &lastKey, sizeof k)) return *last;
     VpEntry& e = s_vps[k];
+    lastKey = k;
+    last = &e;
     if (e.code.words.empty()) {
         e.ok = buildVp(k, e.code);
         if (!e.ok) port_log("[gx] a vertex program of %u instructions does not fit\n", unsigned(e.code.words.size() / 4));
@@ -207,7 +213,12 @@ static FpEntry& fragmentProgram(uint32_t proj) {
         if ((ra | bg >> 12 | bg) & 0x700) k.wide |= 1u << i;
         if (ra >> 12 & 0x700) k.wide |= 16u << i;
     }
+    static FpKey lastKey;
+    static FpEntry* last;
+    if (last && !memcmp(&k, &lastKey, sizeof k)) return *last;
     FpEntry& e = s_fps[k];
+    lastKey = k;
+    last = &e;
     if (e.code.words.empty()) {
         e.ok = buildFp(k, e.code);
         if (!e.ok) port_log("[gx] a colour program of %u words does not fit\n", unsigned(e.code.words.size() / 4));
@@ -216,6 +227,26 @@ static FpEntry& fragmentProgram(uint32_t proj) {
 }
 
 // ------------------------------------------------------------------ textures
+// What nothing is known to have written to is still looked through now and then, for writes nobody told of. An area's lists and
+// textures all come at once, so they would all have their turn in the same picture: only so much is done in one, and when
+// there is more than that, each has to wait for its turn a little longer
+struct Checks {
+    int32_t budget; uint32_t least, age; int32_t left; uint32_t frame;
+    bool due(uint32_t last, uint32_t bytes) {
+        if (frame != g_displayFrames) {
+            if (left <= 0) age = std::min(age + 1, 120u);
+            else if (left > budget / 2 && age > least) age--;
+            left = budget;
+            frame = g_displayFrames;
+        }
+        if (g_displayFrames - last < age || left <= 0) return false;
+        left -= int32_t(bytes);
+        return true;
+    }
+};
+static Checks s_texChecks = {96 << 10, kRecheckFrames, kRecheckFrames, 96 << 10, 0}, s_listChecks = {48 << 10, 30, 30, 48 << 10, 0};
+bool listCheckDue(uint32_t last, uint32_t bytes) { return s_listChecks.due(last, bytes); }
+
 struct TexView { uint32_t offset, format, size0, size1; };  // as the RSX's registers want them
 struct TexKey { const void* ptr; uint32_t fmt, w, h, levels, tlutOff, tlutFmt, pad[2]; };
 struct TexEntry {
@@ -646,11 +677,13 @@ static void bindMap(int map, float* outW, float* outH) {
     }
     if (!fresh && e.gen != s_gen && trustWriteStamps() && !e.hashAlways && unwrittenSince(ptr, e.bytes, e.clock)) {
         unwritten = true;
-        if (g_displayFrames - e.frame < kRecheckFrames && (tlut ? hashBytes(tlut, tlutBytes) : 0) == e.tlutHash) e.gen = s_gen;
+        if (!s_texChecks.due(e.frame, e.bytes) && (tlut ? hashBytes(tlut, tlutBytes) : 0) == e.tlutHash) e.gen = s_gen;
     }
     if (fresh || e.gen != s_gen) {
         e.clock = writeClock();
         e.frame = g_displayFrames;
+        Timed t(T_CHECKS);
+        gTimeChecked += e.bytes;
         const uint64_t dh = hashBytes(ptr, e.bytes), th = tlut ? hashBytes(tlut, tlutBytes) : 0;
         if (unwritten && dh != e.dataHash) e.hashAlways = true;
         if (dh != e.dataHash || th != e.tlutHash) fresh = true;
@@ -1078,9 +1111,12 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
     }
     for (float& v : p[0]) v *= s_xmap.clip;
     constants(VC_PROJ, p, 4);
-    float ch[4][4];
-    rgba(g.xfReg[XFR_AMB0], ch[0]); rgba(g.xfReg[XFR_AMB0 + 1], ch[1]);
-    rgba(g.xfReg[XFR_MAT0], ch[2]); rgba(g.xfReg[XFR_MAT0 + 1], ch[3]);
+    static float ch[4][4];
+    static uint32_t chOf[4];  // 0 is black, which `ch` starts as
+    for (int i = 0; i < 4; i++) {
+        const uint32_t c = g.xfReg[(i < 2 ? XFR_AMB0 : XFR_MAT0 - 2) + i];
+        if (c != chOf[i]) { rgba(c, ch[i]); chOf[i] = c; }
+    }
     constants(VC_AMB, ch, 4);
     const uint32_t a = g.xfReg[XFR_MATIDX_A], b = g.xfReg[XFR_MATIDX_B];
     if (perVertex) {  // the vertices bring all but the eighth coordinate's
@@ -1103,8 +1139,20 @@ static void vertexConstants(const VpEntry&, const float scale[8][4], uint32_t sc
     constants(VC_K, &kVpK, 1);
 }
 
+// `n` still has what the last draw put there: only what has changed is worked out again
 static void colourNumbers(float n[FC_COUNT][4], const float texW[8], const float texH[8]) {
-    for (int i = 0; i < 4; i++) {
+    static uint32_t tev[16], rest[17];
+    static float sizeW[8], sizeH[8];
+    static bool known;
+    uint32_t t[16], r[17];
+    for (int i = 0; i < 8; i++) { t[i] = g.bp[BP_TEV_REG + i]; t[8 + i] = g.kreg[i]; }
+    for (int i = 0; i < 9; i++) r[i] = g.bp[BP_IND_MTX + i];
+    r[9] = g.bp[BP_FOG0]; r[10] = g.bp[BP_FOG1]; r[11] = g.bp[BP_FOG2]; r[12] = g.bp[BP_FOG3]; r[13] = g.bp[BP_FOG_COLOR];
+    r[14] = g.bp[BP_ALPHACOMPARE]; r[15] = g.bp[BP_RAS1_SS0]; r[16] = g.bp[BP_RAS1_SS1];
+    const bool newTev = !known || memcmp(t, tev, sizeof t), newRest = !known || memcmp(r, rest, sizeof r);
+    if (newTev) memcpy(tev, t, sizeof t);
+    if (newRest) memcpy(rest, r, sizeof r);
+    if (newTev) for (int i = 0; i < 4; i++) {
         const uint32_t ra = g.bp[BP_TEV_REG + 2 * i], bg = g.bp[BP_TEV_REG + 2 * i + 1], ka = g.kreg[2 * i], kb = g.kreg[2 * i + 1];
         const float k = 1.0f / 255.0f;
         n[FC_TEV + i][0] = sext11(ra & 0x7FF) * k; n[FC_TEV + i][1] = sext11(bg >> 12 & 0x7FF) * k;
@@ -1112,6 +1160,13 @@ static void colourNumbers(float n[FC_COUNT][4], const float texW[8], const float
         n[FC_KONST + i][0] = (ka & 0xFF) * k; n[FC_KONST + i][1] = (kb >> 12 & 0xFF) * k;
         n[FC_KONST + i][2] = (kb & 0xFF) * k; n[FC_KONST + i][3] = (ka >> 12 & 0xFF) * k;
     }
+    if (!known || memcmp(texW, sizeW, sizeof sizeW) || memcmp(texH, sizeH, sizeof sizeH)) for (int m = 0; m < 8; m++) {
+        const float w = texW[m] > 0 ? texW[m] : 1.0f, h = texH[m] > 0 ? texH[m] : 1.0f;
+        n[FC_SIZE + m][0] = w; n[FC_SIZE + m][1] = h; n[FC_SIZE + m][2] = 1.0f / w; n[FC_SIZE + m][3] = 1.0f / h;
+        sizeW[m] = texW[m]; sizeH[m] = texH[m];
+    }
+    known = true;
+    if (!newRest) return;
     auto fogFloat = [](uint32_t r) { uint32_t b = (r >> 19 & 1) << 31 | (r >> 11 & 0xFF) << 23 | (r & 0x7FF) << 12; float f; memcpy(&f, &b, 4); return f; };
     const int bs = int(g.bp[BP_FOG2] & 31);
     n[FC_FOG][0] = ldexpf(fogFloat(g.bp[BP_FOG0]), bs);
@@ -1121,10 +1176,6 @@ static void colourNumbers(float n[FC_COUNT][4], const float texW[8], const float
     const uint32_t ac = g.bp[BP_ALPHACOMPARE];
     n[FC_ALPHA][0] = alphaThreshold(ac >> 16 & 7, ac & 0xFF);
     n[FC_ALPHA][1] = alphaThreshold(ac >> 19 & 7, ac >> 8 & 0xFF);
-    for (int m = 0; m < 8; m++) {
-        const float w = texW[m] > 0 ? texW[m] : 1.0f, h = texH[m] > 0 ? texH[m] : 1.0f;
-        n[FC_SIZE + m][0] = w; n[FC_SIZE + m][1] = h; n[FC_SIZE + m][2] = 1.0f / w; n[FC_SIZE + m][3] = 1.0f / h;
-    }
     for (int m = 0; m < 3; m++) {
         const uint32_t* r = &g.bp[BP_IND_MTX + 3 * m];
         const int sc = int((r[0] >> 22 & 3) | (r[1] >> 22 & 3) << 2 | (r[2] >> 22 & 3) << 4) - 17;
@@ -1191,6 +1242,7 @@ static bool depthWithoutAlpha() {
 
 static uint32_t s_countedTriangles;
 void flushBatch() {
+    Timed timed(T_DRAW);
     if ((!s_index.size && !s_arenaIndices) || !s_ready) { resetBatch(); return; }
     if (s_class == PRIM_LINES && s_segments.empty()) widenLines();
     const uint32_t vbytes = uint32_t(s_data.size), ibytes = uint32_t(s_index.size * 4);
@@ -1210,7 +1262,7 @@ void flushBatch() {
         if (ord >> 6 & 1) used |= 1u << (ord & 7);
     }
     for (uint32_t i = 0; i < inds; i++) used |= 1u << ((g.bp[BP_RAS1_IREF] >> (6 * i)) & 7);
-    for (int m = 0; m < 8; m++) if (used >> m & 1) bindMap(m, &texW[m], &texH[m]);
+    { Timed t(T_TEXTURES); for (int m = 0; m < 8; m++) if (used >> m & 1) bindMap(m, &texW[m], &texH[m]); }
     if (s_texChanged) { rsx_reg(NV40TCL_TEX_CACHE_CTL, 1); s_texChanged = false; }
     // coordinates given in units of a size of their own
     for (auto& s : scale) s[0] = s[1] = s[2] = s[3] = 1.0f;
@@ -1228,8 +1280,7 @@ void flushBatch() {
     rsx_room();
     useVp(vp);
     vertexConstants(vp, scale, scaled);
-    float num[FC_COUNT][4];
-    memset(num, 0, sizeof num);
+    static float num[FC_COUNT][4];
     colourNumbers(num, texW, texH);
     vertexLayout();
     uint32_t vat = 0, iat = 0;
@@ -1611,6 +1662,7 @@ static void countFrame() {
 void executeCopy(uint32_t ctrl) {
     if (!s_ready) return;
     flushBatch();
+    Timed timed(T_COPIES);
     const uint32_t src = g.bp[BP_COPY_SRC_TL], size = g.bp[BP_COPY_SRC_WH];
     const int x = std::min(int(src & 0x3FF), EFB_W - 1), y = std::min(int((src >> 10) & 0x3FF), EFB_H - 1);
     const int w = std::min(int(size & 0x3FF) + 1, EFB_W - x), h = std::min(int((size >> 10) & 0x3FF) + 1, EFB_H - y);

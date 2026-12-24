@@ -84,7 +84,22 @@ open(P + '/platform/gx/src/gx_texcodec.cpp', 'w', encoding='utf-8').write(
     + between('static inline uint16_t be16(', '// ------------------------------------------------------------------ cache\n')
     + between('// Memory layout (texture format) an EFB copy of', '// GX sampler state (wrap, filters') + '}\n')
 # Decoded display lists are kept in main memory: 96 MB of them is more than the console has
-edit('platform/gx/src/gx_fifo.cpp', ('size_t(96) << 20', 'size_t(16) << 20'))
+edit('platform/gx/src/gx_fifo.cpp', ('size_t(96) << 20', 'size_t(16) << 20'),
+     ('#include "gx_internal.h"\n', '#include "gx_internal.h"\n#include "ps3_time.h"\nnamespace gx { bool listCheckDue(uint32_t last, uint32_t bytes); }\n'),
+     ('g_displayFrames - e.checkedFrame < kDlRecheckFrames)', '!listCheckDue(e.checkedFrame, uint32_t(e.verts * 24 + size)))'),
+     ('    uint32_t clock = writeClock();\n    bool same = hashBytes(data, size) == e.hash;\n',
+      '    Timed timed(T_CHECKS);\n    gTimeChecked += size;\n    for (const DlArray& a : e.arrays) gTimeChecked += a.hi - a.lo;\n'
+      '    uint32_t clock = writeClock();\n    bool same = hashBytes(data, size) == e.hash;\n'),
+     ('void callDisplayList(const uint8_t* data, uint32_t size) {\n', 'void callDisplayList(const uint8_t* data, uint32_t size) {\n    Timed timed(T_LISTS);\n'))
+edit('platform/os/os_thread.cpp', ('void idle_wait()\n{\n', 'void idle_wait()\n{\n\tTimed timed(T_IDLE);\n'),
+     ('void deliver_irqs()\n{\n', 'void deliver_irqs()\n{\n\tTimed timed(T_EVENTS);\n'))
+edit('platform/dvd/dvd.cpp', ('s32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n', 's32 do_read(DVDFileInfo* fi, void* addr, s32 length, s32 offset)\n{\n\tTimed timed(T_DISC);\n'))
+# The game's clock keeps step with the screen
+edit('platform/vi/vi.cpp', ('\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n',
+     '\t\tt.tv_nsec += period_ns / (speed > 0 ? speed : 1);\n\t\tif (speed <= 1)\n\t\t\tt.tv_nsec += ps3_refresh_nudge((int64_t)t.tv_sec * 1000000000 + t.tv_nsec, period_ns);\n'))
+for f in ('platform/os/os_thread.cpp', 'platform/dvd/dvd.cpp', 'platform/vi/vi.cpp'):
+    p = P + '/' + f; s = open(p, encoding='utf-8').read()
+    open(p, 'w', encoding='utf-8').write('#include "ps3_time.h"\n' + s)
 for f in ('platform/os/crash_info.cpp', 'platform/trace/trace.cpp', 'src/port_main.cpp'): os.remove(P + '/' + f)
 # The settings menu: what a PS3 has no use for is left out, what is about keyboards and windows is said its way, and what
 # is chosen is kept in menu.txt
