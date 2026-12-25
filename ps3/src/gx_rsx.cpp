@@ -1405,10 +1405,23 @@ static void vertexLayout() {
 }
 
 static const uint32_t BASE_OFFSET = 0x1738;  // added to every attribute's address
+// The RSX remembers vertices by where they were, and does not notice that other ones have been put there since, as the
+// ring's are in every other picture and the arena's when it starts over. An emulator reads them anew each time; a PS3
+// draws with the old ones: a part that flashes, or is missing for as long as nothing else drives them out.
+static void vertexCaches() {
+    static uint32_t ring, arena;
+    if (ring != gRingGeneration || arena != s_arenaGen) {
+        ring = gRingGeneration; arena = s_arenaGen;
+        rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE2, 0);  // the memory's
+    }
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);  // the finished ones; three times, as Sony's own library does it
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+}
 static void drawIndexed(uint32_t mode, uint32_t vertices, uint32_t indices, uint32_t count) {
     rsx_room();
     state(BASE_OFFSET, vertices);
-    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    vertexCaches();
     rsx_cmd(NV40TCL_VB_INDEX_BATCH_OFFSET, 2);
     rsx_word(indices & ~1u);
     rsx_word(indices & 1 ? 0 : 1 << 4);
@@ -1531,7 +1544,7 @@ static void quad(FpEntry& fp, const float (*num)[4], int tx, int ty, int tw, int
     state(NV40TCL_VTXBUF_ADDRESS(VA_TEX0), 8);
     s_layout = ~0u;
     state(BASE_OFFSET, at);
-    rsx_reg(NV40TCL_VTX_CACHE_INVALIDATE, 0);
+    vertexCaches();
     rsx_reg(NV40TCL_BEGIN_END, 8);
     rsx_reg(NV40TCL_VB_VERTEX_BATCH, 3u << 24);
     rsx_reg(NV40TCL_BEGIN_END, 0);
