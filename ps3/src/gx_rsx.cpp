@@ -975,12 +975,19 @@ static void lookAtArena(const ArenaRef& ref, const uint8_t* was, uint32_t bytes)
         return;
     }
 }
+static uint32_t s_harm;  // debug/harm.txt: every so many pictures, all shapes kept there come to harm
 static void arenaPicture() {
+    if (s_harm && s_arena && g_displayFrames % s_harm == 0 && !s_arenaBad) {
+        rsx_finish();
+        memset(s_arena, 0, s_arenaUsed);
+        port_log("[gx] for a test: %u KB of shapes wiped\n", s_arenaUsed >> 10);
+    }
     s_arenaCount = s_arenaAt;
     s_arenaAt = 0;
     if (++s_arenaTurn >= s_arenaCount) s_arenaTurn = 0;
     if (!s_arenaBad) return;
     s_arenaBad = false;
+    port_log("[gx] all shapes are put there anew\n");
     rsx_finish();
     s_arenaUsed = 0;
     s_arenaGen++;
@@ -2296,6 +2303,10 @@ int GXPC_InitAuto(float) {
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/shines.txt", "r")) {
         if (fscanf(f, "%u", &gx::s_shines) != 1) gx::s_shines = 0;
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/harm.txt", "r")) {
+        if (fscanf(f, "%u", &gx::s_harm) != 1) gx::s_harm = 0;
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/red_coins.txt", "r")) {
