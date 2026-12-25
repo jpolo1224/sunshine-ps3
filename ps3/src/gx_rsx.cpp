@@ -33,6 +33,11 @@ extern "C" void ps3_progress(const char* text, int percent);
 unsigned ps3_free_kb(void);
 extern "C" int port_warp_ready(void);
 extern "C" void port_warp_request(int area, int episode);
+class TFlagManager {  // the game's, as much of it as a test needs
+public:
+    void setShineFlag(unsigned char shine);
+    static TFlagManager* smInstance;
+};
 using namespace gxps3;
 
 namespace gx {
@@ -1540,6 +1545,7 @@ static void tellGoop() {
 }
 // debug/tour.txt: levels to go through by itself, a line with area,episode for each, to see what memory they take
 static std::vector<std::pair<int, int>> s_tour;
+static unsigned s_shines;  // debug/shines.txt: how many of the shines count as collected on the way
 static void tourStep() {
     static size_t at;
     static uint32_t ready;
@@ -1548,6 +1554,7 @@ static void tourStep() {
     if (ready < 300) return;
     ready = 0;
     port_log("[tour] %u of %u: %u KB free\n", unsigned(at), unsigned(s_tour.size()), ps3_free_kb());
+    if (TFlagManager::smInstance) for (unsigned i = 0; i < std::min(s_shines, 120u); i++) TFlagManager::smInstance->setShineFlag((unsigned char)i);
     if (at < s_tour.size()) port_warp_request(s_tour[at].first, s_tour[at].second);
     at++;
 }
@@ -2238,6 +2245,10 @@ int GXPC_InitAuto(float) {
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/tour.txt", "r")) {
         int area, episode;
         while (fscanf(f, "%d,%d", &area, &episode) == 2) gx::s_tour.emplace_back(area, episode);
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/shines.txt", "r")) {
+        if (fscanf(f, "%u", &gx::s_shines) != 1) gx::s_shines = 0;
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_fourth.txt", "r")) {
