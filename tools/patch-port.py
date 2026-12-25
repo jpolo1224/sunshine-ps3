@@ -158,8 +158,30 @@ swap('    apiBP(BP_PE_TOKEN_INT, 0x480000 | token);  // writes 0x48 with token\n
 swap('void GXWaitDrawDone(void) { flushBatch(); }', 'void GXWaitDrawDone(void) { gameSync(true); }')
 swap('void GXDrawDone(void) {\n    flushBatch();\n', 'void GXDrawDone(void) {\n    gameSync(true);\n')
 swap('void GXBeginDisplayList(void* list, u32 size) {\n    flushBatch();\n', 'void GXBeginDisplayList(void* list, u32 size) {\n')
-swap('void GXCallDisplayList(void* list, u32 nbytes) {\n', 'static void drawList(uint32_t list, uint32_t n, uint32_t) { callDisplayList(reinterpret_cast<const uint8_t*>(uintptr_t(list)), n); }\nvoid GXCallDisplayList(void* list, u32 nbytes) {\n')
-swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    if (g_formats) gameFormats();\n    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes));\n')
+swap('void GXCallDisplayList(void* list, u32 nbytes) {\n', '''extern "C" void port_log(const char* fmt, ...);
+// For testing: whether a list is still what it was when the game asked for it
+static uint32_t listMark(uint32_t list, uint32_t n) {
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(uintptr_t(list & ~3u));
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < n / 4; i++) h = (h ^ w[i]) * 16777619u;
+    return h;
+}
+static void drawList(uint32_t list, uint32_t n, uint32_t mark) {
+    static uint32_t calls, wrong, distinct, seen[256];
+    const bool before = listMark(list, n) != mark;
+    callDisplayList(reinterpret_cast<const uint8_t*>(uintptr_t(list)), n);
+    const bool after = listMark(list, n) != mark;
+    if (before || after) {
+        wrong++;
+        uint32_t i = 0;
+        while (i < distinct && seen[i] != list) i++;
+        if (i == distinct && distinct < 256) { seen[distinct++] = list; if (distinct <= 40) port_log("[lists] %08x, %u bytes: %s\\n", list, n, before ? "written again before it was drawn" : "written again while it was drawn"); }
+    }
+    if (++calls % 200000 == 0) port_log("[lists] %u drawn, %u of them written again too early, %u different ones\\n", calls, wrong, distinct);
+}
+void GXCallDisplayList(void* list, u32 nbytes) {
+''')
+swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    if (g_formats) gameFormats();\n    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes), listMark(uint32_t(uintptr_t(list)), uint32_t(nbytes)));\n')
 # a list may have changed them since: always sent, as the SDK does
 swap('    if (lo != g.cpVcdLo) apiCP(CP_VCD_LO, lo);\n    if (hi != g.cpVcdHi) apiCP(CP_VCD_HI, hi);\n',
      '    if (s_recording) { apiCP(CP_VCD_LO, lo); apiCP(CP_VCD_HI, hi); return; }\n    g.cpVcdLo = lo; g.cpVcdHi = hi;\n    g_formats |= 0x100;\n')
