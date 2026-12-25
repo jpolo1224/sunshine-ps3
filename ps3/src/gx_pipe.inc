@@ -186,6 +186,7 @@ alignas(128) static uint8_t s_lists[LISTS];
 static uint32_t s_listPut, s_listAt;  // counted on and on
 static void* s_listTo;
 static std::atomic<uint32_t> s_listGot{0};
+static struct { uint32_t list, at, end; } s_last[4096];
 static void listArrives(uint32_t at, uint32_t, uint32_t) {
     const ListHead& h = *reinterpret_cast<const ListHead*>(s_lists + at % LISTS);
     void* const to = reinterpret_cast<void*>(uintptr_t(h.to));
@@ -214,8 +215,14 @@ extern "C" void port_gx_list_end(unsigned bytes) {
     h.to = uint32_t(uintptr_t(s_listTo));
     h.bytes = bytes;
     h.end = s_listPut = s_listAt + sizeof(ListHead) + ((bytes + 31) & ~31u);
+    s_last[h.to >> 5 & 4095] = {h.to, s_listAt, h.end};
     s_listTo = nullptr;
     drawingCall(listArrives, s_listAt, 0, 0);
+}
+// For testing: where what the game last wrote for a list is now
+uint32_t listPlace(uint32_t list) {
+    const auto& l = s_last[list >> 5 & 4095];
+    return l.list == list && int32_t(l.end - s_listGot.load(std::memory_order_acquire)) > 0 ? uint32_t(uintptr_t(s_lists + l.at % LISTS + 32)) : list;
 }
 // The formats of the vertices go over when something is drawn, as in the SDK
 void gameFormats() {

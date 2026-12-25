@@ -159,6 +159,7 @@ swap('void GXWaitDrawDone(void) { flushBatch(); }', 'void GXWaitDrawDone(void) {
 swap('void GXDrawDone(void) {\n    flushBatch();\n', 'void GXDrawDone(void) {\n    gameSync(true);\n')
 swap('void GXBeginDisplayList(void* list, u32 size) {\n    flushBatch();\n', 'void GXBeginDisplayList(void* list, u32 size) {\n')
 swap('void GXCallDisplayList(void* list, u32 nbytes) {\n', '''extern "C" void port_log(const char* fmt, ...);
+extern "C++" { namespace gx { uint32_t listPlace(uint32_t list); } }
 // For testing: whether a list is still what it was when the game asked for it
 static uint32_t listMark(uint32_t list, uint32_t n) {
     const uint32_t* w = reinterpret_cast<const uint32_t*>(uintptr_t(list & ~3u));
@@ -181,7 +182,7 @@ static void drawList(uint32_t list, uint32_t n, uint32_t mark) {
 }
 void GXCallDisplayList(void* list, u32 nbytes) {
 ''')
-swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    if (g_formats) gameFormats();\n    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes), listMark(uint32_t(uintptr_t(list)), uint32_t(nbytes)));\n')
+swap('    callDisplayList(static_cast<const uint8_t*>(list), uint32_t(nbytes));\n', '    if (g_formats) gameFormats();\n    drawingCall(drawList, uint32_t(uintptr_t(list)), uint32_t(nbytes), listMark(listPlace(uint32_t(uintptr_t(list))), uint32_t(nbytes)));\n')
 # a list may have changed them since: always sent, as the SDK does
 swap('    if (lo != g.cpVcdLo) apiCP(CP_VCD_LO, lo);\n    if (hi != g.cpVcdHi) apiCP(CP_VCD_HI, hi);\n',
      '    if (s_recording) { apiCP(CP_VCD_LO, lo); apiCP(CP_VCD_HI, hi); return; }\n    g.cpVcdLo = lo; g.cpVcdHi = hi;\n    g_formats |= 0x100;\n')
