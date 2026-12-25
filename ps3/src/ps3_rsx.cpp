@@ -327,6 +327,7 @@ uint32_t rsx_back_buffer() { return s_colour[s_screen]; }
 
 static void put_on_screen(void (*meanwhile)()) {
     int id;
+    rsx_room();  // while a question is open nothing is drawn, and nothing else would go on to the next block: it was full after a minute
     { Toolkit t; id = gcmSetPrepareFlip(s_ctx, s_screen); }
     s_frameLabel[s_back] = put_label();
     if (id >= 0 && id < 8) {
