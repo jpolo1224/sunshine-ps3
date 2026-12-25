@@ -1,0 +1,91 @@
+Reason: port: a material's list that is made again reaches the drawing in its turn
+diff -ru a/libs/JSystem/src/J3D/J3DGraphBase/J3DPacket.cpp b/libs/JSystem/src/J3D/J3DGraphBase/J3DPacket.cpp
+--- a/libs/JSystem/src/J3D/J3DGraphBase/J3DPacket.cpp	2026-12-25 08:09:03
++++ b/libs/JSystem/src/J3D/J3DGraphBase/J3DPacket.cpp	2026-12-25 08:09:04
+@@ -10,6 +10,12 @@
+ 
+ int J3DDrawPacket::sInterruptFlag;
+ 
++// The drawing has a thread of its own and may be a picture behind. A list that
++// is made again goes to it in its turn, after what is still to be drawn with
++// the old one.
++extern "C" void* port_gx_list_begin(void* list, unsigned capacity);
++extern "C" void port_gx_list_end(unsigned bytes);
++
+ void J3DDisplayListObj::newDisplayList(u32 param_1)
+ {
+ 	mCapacity = ALIGN_NEXT(param_1, 0x20);
+@@ -71,7 +77,9 @@
+ {
+ 	mpDisplayListObj->swapBuffer();
+ 	sInterruptFlag = OSDisableInterrupts();
+-	GDInitGDLObj(&mGDList, mpDisplayListObj->mpData[0],
++	GDInitGDLObj(&mGDList,
++	             port_gx_list_begin(mpDisplayListObj->mpData[0],
++	                                mpDisplayListObj->mCapacity),
+ 	             mpDisplayListObj->mCapacity);
+ 	GDSetCurrent(&mGDList);
+ }
+@@ -79,10 +87,11 @@
+ u32 J3DDrawPacket::endDL()
+ {
+ 	GDPadCurr32();
+-	OSRestoreInterrupts(sInterruptFlag);
+ 	mpDisplayListObj->mSize = mGDList.ptr - mGDList.start;
+ 	GDFlushCurrToMem();
+ 	GDSetCurrent(nullptr);
++	port_gx_list_end(mpDisplayListObj->mSize);
++	OSRestoreInterrupts(sInterruptFlag);
+ 	return mpDisplayListObj->mSize;
+ }
+ 
+diff -ru a/libs/JSystem/src/JKernel/JKRExpHeap.cpp b/libs/JSystem/src/JKernel/JKRExpHeap.cpp
+--- a/libs/JSystem/src/JKernel/JKRExpHeap.cpp	2026-12-25 08:09:03
++++ b/libs/JSystem/src/JKernel/JKRExpHeap.cpp	2026-12-25 08:09:04
+@@ -526,8 +526,10 @@
+ 	unlock();
+ }
+ 
++extern "C" void port_gx_lists_wait(void);  // until no list is still to be written there
+ void JKRExpHeap::freeTail()
+ {
++	port_gx_lists_wait();
+ 	lock();
+ 	for (CMemBlock* block = mHeadUsedList; block != nullptr;) {
+ 		if ((block->mFlags & 0x80) != 0) {
+diff -ru a/libs/JSystem/src/JKernel/JKRHeap.cpp b/libs/JSystem/src/JKernel/JKRHeap.cpp
+--- a/libs/JSystem/src/JKernel/JKRHeap.cpp	2026-12-25 08:09:03
++++ b/libs/JSystem/src/JKernel/JKRHeap.cpp	2026-12-25 08:09:04
+@@ -38,8 +38,10 @@
+ 		mErrorHandler = JKRDefaultMemoryErrorRoutine;
+ }
+ 
++extern "C" void port_gx_lists_wait(void);  // until no list is still to be written there
+ JKRHeap::~JKRHeap()
+ {
++	port_gx_lists_wait();
+ 	mChildTree.getParent()->removeChild(&mChildTree);
+ 	JSUTree<JKRHeap>* nextRootHeap = sRootHeap->mChildTree.getFirstChild();
+ 	if (sCurrentHeap == this)
+@@ -109,6 +111,7 @@
+ 
+ void JKRHeap::freeAll()
+ {
++	port_gx_lists_wait();
+ 	JUT_WARNING_F(!mInitFlag, "freeAll in heap %x", this);
+ 	JSUListIterator<JKRDisposer> iterator(&mDisposerList);
+ 	while (iterator = mDisposerList.getFirst(),
+diff -ru a/libs/JSystem/src/JKernel/JKRSolidHeap.cpp b/libs/JSystem/src/JKernel/JKRSolidHeap.cpp
+--- a/libs/JSystem/src/JKernel/JKRSolidHeap.cpp	2026-12-25 08:09:03
++++ b/libs/JSystem/src/JKernel/JKRSolidHeap.cpp	2026-12-25 08:09:04
+@@ -140,8 +140,10 @@
+ 	unlock();
+ }
+ 
++extern "C" void port_gx_lists_wait(void);  // until no list is still to be written there
+ void JKRSolidHeap::freeTail()
+ {
++	port_gx_lists_wait();
+ 	lock();
+ 	if (mCurEnd != mEnd)
+ 		dispose(mCurEnd, mEnd);

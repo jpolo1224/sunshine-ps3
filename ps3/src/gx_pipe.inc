@@ -176,6 +176,47 @@ void drawingCall(DrawingFn fn, uint32_t a, uint32_t b, uint32_t c) {
     p[0] = OP_CALL; p[1] = uint32_t(uintptr_t(fn));
     p[2] = a; p[3] = b; p[4] = c; p[5] = 0;
 }
+// The lists a material is drawn with, when the game makes them again. The drawing may be a picture behind, and most have no
+// second buffer: written where they are, they would change what is still to be drawn. So they are written here, and the
+// drawing puts them in their place when it gets there.
+enum : uint32_t { LISTS = 256u << 10 };
+struct ListHead { uint32_t to, bytes, end, unused[5]; };
+static_assert(sizeof(ListHead) == 32, "what follows it starts at a multiple of 32");
+alignas(128) static uint8_t s_lists[LISTS];
+static uint32_t s_listPut, s_listAt;  // counted on and on
+static void* s_listTo;
+static std::atomic<uint32_t> s_listGot{0};
+static void listArrives(uint32_t at, uint32_t, uint32_t) {
+    const ListHead& h = *reinterpret_cast<const ListHead*>(s_lists + at % LISTS);
+    void* const to = reinterpret_cast<void*>(uintptr_t(h.to));
+    if (memcmp(to, &h + 1, h.bytes)) { memcpy(to, &h + 1, h.bytes); memoryWritten(to, h.bytes); }
+    s_listGot.store(h.end, std::memory_order_release);
+}
+extern "C" void port_gx_lists_wait(void) {
+    if (s_listGot.load(std::memory_order_acquire) != s_listPut) gameSync();
+}
+extern "C" void* port_gx_list_begin(void* list, unsigned capacity) {
+    const uint32_t need = sizeof(ListHead) + ((capacity + 31) & ~31u);
+    s_listTo = nullptr;
+    if (onDrawing()) return list;
+    if (s_capturing) { s_captureLost = true; return list; }
+    if (need > LISTS / 4) { gameSync(); return list; }
+    uint32_t at = s_listPut;
+    if (at % LISTS + need > LISTS) at += LISTS - at % LISTS;
+    if (at + need - s_listGot.load(std::memory_order_acquire) > LISTS) gameSync();
+    s_listAt = at;
+    s_listTo = list;
+    return s_lists + at % LISTS + sizeof(ListHead);
+}
+extern "C" void port_gx_list_end(unsigned bytes) {
+    if (!s_listTo) return;
+    ListHead& h = *reinterpret_cast<ListHead*>(s_lists + s_listAt % LISTS);
+    h.to = uint32_t(uintptr_t(s_listTo));
+    h.bytes = bytes;
+    h.end = s_listPut = s_listAt + sizeof(ListHead) + ((bytes + 31) & ~31u);
+    s_listTo = nullptr;
+    drawingCall(listArrives, s_listAt, 0, 0);
+}
 // The formats of the vertices go over when something is drawn, as in the SDK
 void gameFormats() {
     const uint32_t d = g_formats;
