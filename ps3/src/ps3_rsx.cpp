@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <lv2/process.h>
 #include <rsx/rsx.h>
+#include <rsx/nv40.h>
 #include <sysutil/video.h>
 #include <sysutil/sysutil.h>
 #include <sys/systime.h>
