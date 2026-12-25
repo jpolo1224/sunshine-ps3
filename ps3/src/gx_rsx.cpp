@@ -134,12 +134,7 @@ static uint32_t s_vpUsed, s_vpGeneration = 1;
 static void useVp(VpEntry& e) {
     const uint32_t n = uint32_t(e.code.words.size() / 4);
     if (e.generation != s_vpGeneration) {
-        if (s_vpUsed + n > VP_SLOTS) {
-            // the ones there now make room: vertices still on their way must not go on with half of another program
-            rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
-            s_vpUsed = 0;
-            s_vpGeneration++;
-        }
+        if (s_vpUsed + n > VP_SLOTS) { s_vpUsed = 0; s_vpGeneration++; }
         rsx_reg(NV40TCL_VP_UPLOAD_FROM_ID, s_vpUsed);
         for (uint32_t i = 0; i < n; i += 8) {
             const uint32_t m = std::min(8u, n - i) * 4;
@@ -2050,11 +2045,6 @@ static void countFrame() {
     copies += s_frameCopies;
     s_frameDraws = s_frameVertices = s_frameCopies = 0;
     if (g_displayFrames % 600 == 0) tellGoop();
-    if (g_displayFrames % 600 == 0) {
-        static uint32_t turns;
-        port_log("[gx] vertex programs made room for others %.1f times a picture\n", double(s_vpGeneration - turns) / 600);
-        turns = s_vpGeneration;
-    }
     if (g_displayFrames > 5 && g_displayFrames % 3600) return;
     const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 3600 ? 3595 : 3600) : 1;
     port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
