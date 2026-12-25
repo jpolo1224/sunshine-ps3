@@ -1,7 +1,7 @@
 diff -ru a/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp b/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp
 --- a/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp	2026-12-24 09:45:18
 +++ b/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp	2026-12-24 09:45:18
-@@ -416,20 +416,42 @@
+@@ -416,20 +416,34 @@
  	return fout;
  }
  
@@ -10,16 +10,8 @@ diff -ru a/libs/JSystem/src/J3D/J3DGraphAnimator/J3DAnimation.cpp b/libs/JSystem
 +// into a float goes through memory, which a search did at every step.
 +static inline s32 wholeFrame(f32 frame)
 +{
-+	static f32 last = 0.0f;
-+	static s32 whole = 0;
-+	if (frame != last) {
-+		s32 w = (s32)frame;
-+		if ((f32)w > frame)
-+			w--;
-+		whole = w;
-+		last  = frame;
-+	}
-+	return whole;
++	const s32 w = (s32)frame; // nothing kept: two threads ask
++	return (f32)w > frame ? w - 1 : w;
 +}
 +#define KEY_FRAME const s32 whole = wholeFrame(frame);
 +#else

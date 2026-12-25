@@ -36,8 +36,11 @@ extern "C" void port_warp_request(int area, int episode);
 class TFlagManager {  // the game's, as much of it as a test needs
 public:
     void setShineFlag(unsigned char shine);
+    void incFlag(uint32_t flag, int32_t amount);
     static TFlagManager* smInstance;
 };
+class TMario { public: void getCoinRed(); };
+extern TMario* gpMarioOriginal;
 using namespace gxps3;
 
 namespace gx {
@@ -953,8 +956,38 @@ bool arenaUpload(const uint8_t* verts, uint32_t n, uint32_t stride, const uint32
     s_arenaUsed += need;
     return true;
 }
-void appendArena(PrimClass cls, uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t*) {
+// What is kept in graphics memory is written once and drawn for as long as it lasts, so a shape that comes to harm there
+// would stay gone. One a picture is looked at, here and there, and if it is not what was put there, all are put there anew.
+static bool s_arenaBad;
+static uint32_t s_arenaTurn, s_arenaAt, s_arenaCount, s_arenaHarmed;
+static void lookAtArena(const ArenaRef& ref, const uint8_t* was, uint32_t bytes) {
+    if (s_arenaAt++ != s_arenaTurn || !was || bytes < 64) return;
+    const uint32_t words = bytes / 4, step = std::max(words / 48, 1u) | 1;
+    const volatile uint32_t* const is = reinterpret_cast<const volatile uint32_t*>(s_arena + (uint32_t(ref.baseVertex) - s_arenaOffset));
+    for (uint32_t i = g_displayFrames % step; i < words; i += step) {
+        uint32_t v;
+        memcpy(&v, was + i * 4, 4);
+        if (is[i] == v) continue;
+        if (s_arenaHarmed++ < 20)
+            port_log("[gx] a shape kept in graphics memory has changed there: %u bytes at %u, word %u is %08x and was %08x\n", bytes,
+                     uint32_t(ref.baseVertex) - s_arenaOffset, i, unsigned(is[i]), unsigned(v));
+        s_arenaBad = true;
+        return;
+    }
+}
+static void arenaPicture() {
+    s_arenaCount = s_arenaAt;
+    s_arenaAt = 0;
+    if (++s_arenaTurn >= s_arenaCount) s_arenaTurn = 0;
+    if (!s_arenaBad) return;
+    s_arenaBad = false;
+    rsx_finish();
+    s_arenaUsed = 0;
+    s_arenaGen++;
+}
+void appendArena(PrimClass cls, uint32_t fmt, uint32_t stride, const ArenaRef& ref, uint32_t n, uint32_t nidx, const uint8_t* was) {
     joinBatch(cls, fmt, stride);
+    if (s_ready && n && nidx) lookAtArena(ref, was, n * stride);
     if (!s_ready || !n || !nidx) return;
     if (s_segments.empty() && s_index.size) s_segments.push_back(Segment{false, 0, uint32_t(s_index.size), 0, 0});
     s_segments.push_back(Segment{true, 0, nidx, uint32_t(ref.baseVertex), uint32_t(ref.iOff)});
@@ -1545,12 +1578,18 @@ static void tellGoop() {
 }
 // debug/tour.txt: levels to go through by itself, a line with area,episode for each, to see what memory they take
 static std::vector<std::pair<int, int>> s_tour;
+static unsigned s_redCoins;  // debug/red_coins.txt: he gets one in each
 static unsigned s_shines;  // debug/shines.txt: how many of the shines count as collected on the way
 static void tourStep() {
     static size_t at;
     static uint32_t ready;
     if (at > s_tour.size() || s_tour.empty()) return;
     ready = port_warp_ready() ? ready + 1 : 0;
+    if (s_redCoins && ready == 200 && TFlagManager::smInstance && gpMarioOriginal) {  // as one that he has just touched
+        TFlagManager::smInstance->incFlag(0x60000, 1);
+        gpMarioOriginal->getCoinRed();
+        port_log("[tour] a red coin\n");
+    }
     if (ready < 300) return;
     ready = 0;
     port_log("[tour] %u of %u: %u KB free\n", unsigned(at), unsigned(s_tour.size()), ps3_free_kb());
@@ -1876,9 +1915,16 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
 }
 
 // What never changes. Showing a frame puts the RSX's registers back to the system's defaults, so nothing sent before
-// it counts any more (its programs and their numbers stay).
+// it counts any more. Its vertex programs and their numbers should stay, but one that did not would leave out all that is
+// drawn with it for as long as a screen goes on with the same few: they are sent again too.
 static void fixedState() {
     memset(s_known, 0, sizeof s_known);
+    memset(s_constKnown, 0, sizeof s_constKnown);
+    s_xfDirty = 15;
+    s_rowLo = 0; s_rowHi = 64;
+    g_changed |= CH_PROJ;
+    s_vpUsed = 0;
+    s_vpGeneration++;
     s_layout = ~0u;
     state(NV40TCL_TRANSFORM_TIMEOUT, 0x0020FFFF);
     for (int i = 0; i < 10; i++) state(NV40TCL_TEX_COORD_CONTROL(i), 0);  // all four numbers of each
@@ -1966,6 +2012,7 @@ static void show(int x, int y, int w, int h) {
     tourStep();
     rsx_show(onDrawing() ? nullptr : port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
     putArrived();
+    arenaPicture();
     rsx_room();
     fixedState();
     efbTarget();
@@ -2249,6 +2296,10 @@ int GXPC_InitAuto(float) {
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/shines.txt", "r")) {
         if (fscanf(f, "%u", &gx::s_shines) != 1) gx::s_shines = 0;
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/red_coins.txt", "r")) {
+        if (fscanf(f, "%u", &gx::s_redCoins) != 1) gx::s_redCoins = 0;
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/goop_fourth.txt", "r")) {
