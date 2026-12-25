@@ -694,3 +694,39 @@ edit('ext/core/port_ext.cpp', ("""#define EACH(hook) \\
 			having_##hook.of[having_##hook.count++] = (unsigned char)having_##hook.seen; \\
 	for (int n = 0, i; n < having_##hook.count && (i = having_##hook.of[n], true); n++)
 """))
+
+# A save copied over from the PC version has its details in the PC's byte order: its length was read as 14 MB, and the
+# game's 56 KB were taken for a file cut short and filled up to that. Such a one is turned over, and what an earlier
+# build filled up is cut again where only zeros follow.
+edit('platform/card/card.cpp', ('void load()\n{\n', """// a length is whole sectors, and no more than the card has: one that is only that the other way round is a PC's
+bool from_other_order(const CARDStat& st)
+{
+	const u32 a = st.length, b = __builtin_bswap32(a), most = u32(kBlocks) * u32(kSectorSize);
+	return a > most && b && b <= most && b % u32(kSectorSize) == 0;
+}
+void turn_over(CARDStat& st)
+{
+	for (u32* w : { &st.length, &st.time, &st.iconAddr, &st.commentAddr, &st.offsetBanner, &st.offsetBannerTlut, &st.offsetIconTlut, &st.offsetData })
+		*w = __builtin_bswap32(*w);
+	for (u32& w : st.offsetIcon)
+		w = __builtin_bswap32(w);
+	st.iconFormat = __builtin_bswap16(st.iconFormat);
+	st.iconSpeed  = __builtin_bswap16(st.iconSpeed);
+}
+
+void load()
+{
+"""), ('		memcpy(&f.stat, st.data(), sizeof f.stat);\n', """		memcpy(&f.stat, st.data(), sizeof f.stat);
+		if (from_other_order(f.stat)) {
+			turn_over(f.stat);
+			bool rest = false;
+			for (size_t i = f.stat.length; i < f.data.size() && !rest; i++)
+				rest = f.data[i] != 0;
+			port_log("[card] %s comes from a PC: %u bytes\\n", name.c_str(), (unsigned)f.stat.length);
+			if (!rest && f.data.size() > f.stat.length) {
+				f.data.resize(f.stat.length);
+				write_file(base + ".dat", f.data.data(), f.data.size());
+			}
+			write_file(base + ".stat", &f.stat, sizeof f.stat);
+		}
+"""))
