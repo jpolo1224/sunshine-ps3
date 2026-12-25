@@ -41,12 +41,24 @@ struct Toolkit {
     ~Toolkit() { gRsxAt = s_ctx->current; }
 };
 
-void rsx_submit() { Toolkit t; rsxFlushBuffer(s_ctx); }
+// What goes to graphics memory is on its way for a while, and the RSX must not be sent to read something that is not there
+// yet. Reading a word back from there takes until all that was written before has arrived.
+static volatile uint32_t* s_there;
+static void flush() {
+    if (s_there) { __asm__ volatile("sync"); (void)*s_there; __asm__ volatile("sync"); }
+    rsxFlushBuffer(s_ctx);
+}
+void rsx_submit() { Toolkit t; flush(); }
+
+// the room for the colour programs (rsx_program)
+enum { BLOCKS = 8, BLOCK_BYTES = 512 << 10 };
+static uint8_t* s_programs;
+static uint32_t s_programsOffset, s_block, s_blockUsed, s_blockTurn[BLOCKS] = {1, 1, 1, 1, 1, 1, 1, 1}, s_blockLabel, s_blocksFilled;
 
 static uint32_t put_label() {
     Toolkit t;
     rsxSetWriteBackendLabel(s_ctx, LABEL, ++s_label);
-    rsxFlushBuffer(s_ctx);
+    flush();
     return s_label;
 }
 static void wait_label(uint32_t v, void (*meanwhile)() = nullptr) {
@@ -102,7 +114,7 @@ static void next_segment(bool first) {
     s_ctx->end = s_segment[next] + SEGMENT_BYTES / 4 - 4;
     s_current = next;
     gRsxAt = s_segment[next];
-    rsxFlushBuffer(s_ctx);
+    flush();
 }
 void rsx_room() { if (s_segment[s_current] + SEGMENT_BYTES / 4 - 4 - gRsxAt < ROOM) next_segment(false); }
 
@@ -261,6 +273,8 @@ bool rsx_open() {
         s_ring[i] = (uint8_t*)rsx_alloc(RING_BYTES, &s_ringOffset[i]);
         if (!s_ring[i]) return false;
     }
+    if (!(s_programs = (uint8_t*)rsx_alloc(BLOCKS * BLOCK_BYTES, &s_programsOffset))) return false;
+    s_there = (volatile uint32_t*)s_programs;
     for (int i = 0; i < SCREENS; i++) {
         void* picture = rsx_alloc_tiled(gScreenPitch, gScreenH, false, &s_colour[i]);
         if (!picture) picture = rsx_alloc(gScreenPitch * ((gScreenH + 63) & ~63), &s_colour[i]);
@@ -379,5 +393,29 @@ void* rsx_ring(uint32_t bytes, uint32_t* offset) {
     void* p = s_ring[s_back] + s_ringUsed;
     *offset = s_ringOffset[s_back] + s_ringUsed;
     s_ringUsed += (bytes + 127) & ~127u;
+    return p;
+}
+
+// Colour programs with their numbers in them. Each is written once and stays where it is, as most are the same in every
+// picture; a new one never goes where another was a moment ago. The blocks are filled in turn, and the one after the block
+// being filled is given up early: by the time it is needed, the RSX has long finished with it.
+uint32_t rsx_blocks_filled() { return s_blocksFilled; }
+bool rsx_program_kept(const ProgramPlace& p) { return p.turn == s_blockTurn[p.block]; }
+void* rsx_program(uint32_t bytes, ProgramPlace* place) {
+    bytes = (bytes + 127) & ~127u;
+    if (s_blockUsed + bytes > BLOCK_BYTES) {
+        if (s_blockLabel) wait_label(s_blockLabel);
+        s_block = (s_block + 1) % BLOCKS;
+        s_blockUsed = 0;
+        s_blocksFilled++;
+        s_blockTurn[(s_block + 1) % BLOCKS]++;
+        s_blockLabel = put_label();
+        rsx_reg(NV40TCL_TEX_CACHE_CTL, 1);  // the RSX may remember what was here
+    }
+    void* p = s_programs + s_block * BLOCK_BYTES + s_blockUsed;
+    place->offset = s_programsOffset + s_block * BLOCK_BYTES + s_blockUsed;
+    place->block = s_block;
+    place->turn = s_blockTurn[s_block];
+    s_blockUsed += bytes;
     return p;
 }

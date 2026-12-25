@@ -121,8 +121,11 @@ struct VpEntry { VpCode code; uint32_t generation = 0, start = 0; bool ok = fals
 struct FpEntry {
     FpCode code;
     bool ok = false;
-    uint32_t generation = 0, offset = 0;  // of the copy made last, and the numbers in it
-    float num[FC_COUNT][4];
+    // copies in graphics memory, each with the numbers it has; the one used last is tried first
+    enum { COPIES = 12 };
+    struct Made { ProgramPlace place; float num[FC_COUNT][4]; };
+    std::vector<Made> made;
+    uint32_t last = 0, next = 0;
 };
 static std::unordered_map<VpKey, VpEntry, KeyHash<VpKey>, KeyEq<VpKey>> s_vps;
 static std::unordered_map<FpKey, FpEntry, KeyHash<FpKey>, KeyEq<FpKey>> s_fps;
@@ -151,23 +154,36 @@ static void useVp(VpEntry& e) {
     state(NV40TCL_VP_RESULT_EN, e.code.outputs);
 }
 
-// Its code goes into the ring with this draw's numbers in it, unless the last copy has the same ones
+// A copy of its code with this draw's numbers in it: one that is there already, or a new one
+static uint32_t s_programsMade;
+static bool sameNumbers(const FpEntry& e, const FpEntry::Made& m, const float (*num)[4]) {
+    if (!rsx_program_kept(m.place)) return false;
+    for (uint32_t left = e.code.used; left; left &= left - 1) {
+        const int i = __builtin_ctz(left);
+        if (memcmp(m.num[i], num[i], 16)) return false;
+    }
+    return true;
+}
 static void useFp(FpEntry& e, const float (*num)[4]) {
-    bool same = e.generation == gRingGeneration;
-    if (e.code.used) for (int i = 0; same && i < FC_COUNT; i++)
-        if (e.code.used >> i & 1) same = !memcmp(e.num[i], num[i], 16);
-    if (!same) {
-        static std::vector<uint32_t> w;
-        w = e.code.words;
-        for (const FpPatch& p : e.code.patches)
-            for (int c = 0; c < 4; c++) w[p.word + c] = halves(bits(num[p.id][c]));
-        void* to = rsx_ring(uint32_t(w.size() * 4), &e.offset);
-        memcpy(to, w.data(), w.size() * 4);
-        for (int i = 0; i < FC_COUNT; i++) if (e.code.used >> i & 1) memcpy(e.num[i], num[i], 16);
-        e.generation = gRingGeneration;
+    uint32_t at = e.last;
+    if (at >= e.made.size() || !sameNumbers(e, e.made[at], num)) {
+        for (at = 0; at < e.made.size() && !sameNumbers(e, e.made[at], num); at++) {}
+        if (at == e.made.size()) {
+            if (at < FpEntry::COPIES) e.made.emplace_back();
+            else { at = e.next; e.next = (at + 1) % FpEntry::COPIES; }
+            FpEntry::Made& m = e.made[at];
+            static std::vector<uint32_t> w;
+            w = e.code.words;
+            for (const FpPatch& p : e.code.patches)
+                for (int c = 0; c < 4; c++) w[p.word + c] = halves(bits(num[p.id][c]));
+            memcpy(rsx_program(uint32_t(w.size() * 4), &m.place), w.data(), w.size() * 4);
+            for (int i = 0; i < FC_COUNT; i++) if (e.code.used >> i & 1) memcpy(m.num[i], num[i], 16);
+            s_programsMade++;
+        }
+        e.last = at;
     }
     // always sent: the RSX reads a program again only when it is told where it is
-    rsx_reg(NV40TCL_FP_ADDRESS, e.offset | NV40TCL_FP_ADDRESS_DMA0);
+    rsx_reg(NV40TCL_FP_ADDRESS, e.made[e.last].place.offset | NV40TCL_FP_ADDRESS_DMA0);
     state(NV40TCL_FP_CONTROL, e.code.regs << 24 | 1 << 10 | 0x40 | (e.code.kill ? NV40TCL_FP_CONTROL_KIL : 0));
 }
 
@@ -2047,8 +2063,8 @@ static void countFrame() {
     if (g_displayFrames % 600 == 0) tellGoop();
     if (g_displayFrames > 5 && g_displayFrames % 3600) return;
     const uint32_t n = g_displayFrames > 5 ? (g_displayFrames == 3600 ? 3595 : 3600) : 1;
-    port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs, %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
-             g_displayFrames, draws / n, vertices / n, copies / n, unsigned(s_vps.size()), unsigned(s_fps.size()),
+    port_log("[gx] frame %u: %u draws, %u vertices, %u copies a frame; %u+%u programs (%u written, %u blocks), %u textures (%u loaded, %u dropped), %u HD (%u KB), %u KB free, %u KB of graphics memory\n",
+             g_displayFrames, draws / n, vertices / n, copies / n, unsigned(s_vps.size()), unsigned(s_fps.size()), s_programsMade, rsx_blocks_filled(),
              unsigned(s_textures.size()), s_uploads, s_dropped, s_hdCount, s_hdBytes >> 10, ps3_free_kb(), rsx_left() >> 10);
     draws = vertices = copies = 0;
 }

@@ -33,6 +33,11 @@ uint32_t rsx_left();                         // bytes nobody has asked for yet
 bool rsx_ring_reserve(uint32_t bytes);
 void* rsx_ring(uint32_t bytes, uint32_t* offset);  // 128-byte aligned
 extern uint32_t gRingGeneration;
+// Room for a program that is kept: it can be drawn with for as long as rsx_program_kept says so
+struct ProgramPlace { uint32_t offset = 0, block = 0, turn = 0; };
+void* rsx_program(uint32_t bytes, ProgramPlace* place);
+bool rsx_program_kept(const ProgramPlace& place);
+uint32_t rsx_blocks_filled();
 
 static inline void rsx_cmd(uint32_t reg, uint32_t words) { *gRsxAt++ = words << 18 | reg; }
 static inline void rsx_word(uint32_t v) { *gRsxAt++ = v; }
