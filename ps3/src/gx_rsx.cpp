@@ -122,9 +122,10 @@ struct FpEntry {
     FpCode code;
     bool ok = false;
     // copies in graphics memory, each with the numbers it has; the one used last is tried first
-    enum { COPIES = 12 };
+    enum { COPIES = 64 };
     struct Made { ProgramPlace place; float num[FC_COUNT][4]; };
     std::vector<Made> made;
+    uint32_t marks[COPIES];  // of the numbers in each
     uint32_t last = 0, next = 0;
 };
 static std::unordered_map<VpKey, VpEntry, KeyHash<VpKey>, KeyEq<VpKey>> s_vps;
@@ -167,10 +168,23 @@ static bool sameNumbers(const FpEntry& e, const FpEntry::Made& m, const float (*
 static void useFp(FpEntry& e, const float (*num)[4]) {
     uint32_t at = e.last;
     if (at >= e.made.size() || !sameNumbers(e, e.made[at], num)) {
-        for (at = 0; at < e.made.size() && !sameNumbers(e, e.made[at], num); at++) {}
-        if (at == e.made.size()) {
-            if (at < FpEntry::COPIES) e.made.emplace_back();
-            else { at = e.next; e.next = (at + 1) % FpEntry::COPIES; }
+        uint32_t mark = 2166136261u;
+        for (uint32_t left = e.code.used; left; left &= left - 1) {
+            uint32_t w[4];
+            memcpy(w, num[__builtin_ctz(left)], 16);
+            for (uint32_t v : w) mark = (mark ^ v) * 16777619u;
+            mark ^= mark >> 15;
+        }
+        const uint32_t n = uint32_t(e.made.size());
+        for (at = 0; at < n && !(e.marks[at] == mark && sameNumbers(e, e.made[at], num)); at++) {}
+        if (at == n) {
+            // the place of one that was given up, or a new one, or the oldest's
+            for (at = 0; at < n && rsx_program_kept(e.made[at].place); at++) {}
+            if (at == n) {
+                if (n < FpEntry::COPIES) e.made.emplace_back();
+                else { at = e.next; e.next = (at + 1) % FpEntry::COPIES; }
+            }
+            e.marks[at] = mark;
             FpEntry::Made& m = e.made[at];
             static std::vector<uint32_t> w;
             w = e.code.words;
