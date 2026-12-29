@@ -11,6 +11,7 @@
 #include <lv2/thread.h>
 #include <sys/thread.h>
 extern "C" void port_log(const char* fmt, ...);
+#include "ps3_buttons.h"
 #include "ps3_online.h"
 
 // ---------------------------------------------------------------- controllers, as SDL's events
@@ -68,13 +69,21 @@ void put_button(int i, int button, bool down) {
 void put_pad(int i) {
     Pad& p = s_pad[i];
     const padData& d = p.data;
-    put_button(i, 0, d.BTN_CROSS); put_button(i, 1, d.BTN_CIRCLE); put_button(i, 2, d.BTN_SQUARE); put_button(i, 3, d.BTN_TRIANGLE);
+    // Each does what the player has chosen for it: the port hears of the button that does this by itself
+    const bool down[PRESSES] = {d.BTN_CROSS != 0, d.BTN_CIRCLE != 0, d.BTN_SQUARE != 0, d.BTN_TRIANGLE != 0, d.BTN_L1 != 0, d.BTN_R1 != 0, d.BTN_L2 != 0, d.BTN_R2 != 0};
+    bool does[PRESSES] = {}; int16_t far[PRESSES] = {};
+    for (int b = 0; b < PRESSES; b++) {
+        const int to = button_does(b);
+        does[to] = down[b];
+        far[to] = b == PRESS_L2 ? trigger(p, d.BTN_L2, d.PRE_L2) : b == PRESS_R2 ? trigger(p, d.BTN_R2, d.PRE_R2) : down[b] ? 32767 : 0;
+    }
+    put_button(i, 0, does[PRESS_CROSS]); put_button(i, 1, does[PRESS_CIRCLE]); put_button(i, 2, does[PRESS_SQUARE]); put_button(i, 3, does[PRESS_TRIANGLE]);
     put_button(i, 4, d.BTN_SELECT); put_button(i, 6, d.BTN_START); put_button(i, 7, d.BTN_L3); put_button(i, 8, d.BTN_R3);
-    put_button(i, 9, d.BTN_L1); put_button(i, 10, d.BTN_R1);
+    put_button(i, 9, does[PRESS_L1]); put_button(i, 10, does[PRESS_R1]);
     put_button(i, 11, d.BTN_UP); put_button(i, 12, d.BTN_DOWN); put_button(i, 13, d.BTN_LEFT); put_button(i, 14, d.BTN_RIGHT);
     put_axis(i, 0, stick(d.ANA_L_H)); put_axis(i, 1, stick(d.ANA_L_V));
     put_axis(i, 2, stick(d.ANA_R_H)); put_axis(i, 3, stick(d.ANA_R_V));
-    put_axis(i, 4, trigger(p, d.BTN_L2, d.PRE_L2)); put_axis(i, 5, trigger(p, d.BTN_R2, d.PRE_R2));
+    put_axis(i, 4, far[PRESS_L2]); put_axis(i, 5, far[PRESS_R2]);
 }
 void let_go(int i) {
     for (int k = 0; k < BUTTONS; k++) put_button(i, k, false);

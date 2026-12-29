@@ -8,6 +8,7 @@
 #include <sys/memory.h>
 #include <sys/stat.h>
 #include <sysutil/sysutil.h>
+#include "ps3_buttons.h"
 #include "ps3_import.h"
 #include "ps3_language.h"
 #include "ps3_port.h"
@@ -94,6 +95,7 @@ int main(int, char**) {
     setenv("SMS_SAVE_DIR", USRDIR "/save", 1);
     setenv("SMS_SETTINGS", USRDIR "/settings.txt", 1);
     setenv("SMS_SETTINGS_SAVE", USRDIR "/menu.txt", 1);
+    buttons_start();
     setenv("SMS_FRAME_RATE", "30", 0);
     mkdir(USRDIR "/save", 0777);
     pthread_attr_t a;
