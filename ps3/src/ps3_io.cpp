@@ -80,8 +80,14 @@ void put_pad(int i) {
     put_button(i, 0, does[PRESS_CROSS]); put_button(i, 1, does[PRESS_CIRCLE]); put_button(i, 2, does[PRESS_SQUARE]); put_button(i, 3, does[PRESS_TRIANGLE]);
     put_button(i, 4, d.BTN_SELECT); put_button(i, 6, d.BTN_START); put_button(i, 7, d.BTN_L3); put_button(i, 8, d.BTN_R3);
     put_button(i, 9, does[PRESS_L1]); put_button(i, 10, does[PRESS_R1]);
-    put_button(i, 11, d.BTN_UP); put_button(i, 12, d.BTN_DOWN); put_button(i, 13, d.BTN_LEFT); put_button(i, 14, d.BTN_RIGHT);
-    put_axis(i, 0, stick(d.ANA_L_H)); put_axis(i, 1, stick(d.ANA_L_V));
+    int x = stick(d.ANA_L_H), y = stick(d.ANA_L_V); bool up = d.BTN_UP, dn = d.BTN_DOWN, left = d.BTN_LEFT, right = d.BTN_RIGHT;
+    if (move_with()) {  // the D-pad pushes the stick all the way; what the stick itself does is nothing, or the D-pad's
+        const int h = right - left, v = dn - up, far = h && v ? 23170 : 32767, was_x = x, was_y = y; const bool swapped = move_with() == 2;
+        x = h * far; y = v * far;
+        left = swapped && was_x < -16000; right = swapped && was_x > 16000; up = swapped && was_y < -16000; dn = swapped && was_y > 16000;
+    }
+    put_button(i, 11, up); put_button(i, 12, dn); put_button(i, 13, left); put_button(i, 14, right);
+    put_axis(i, 0, x); put_axis(i, 1, y);
     put_axis(i, 2, stick(d.ANA_R_H)); put_axis(i, 3, stick(d.ANA_R_V));
     put_axis(i, 4, far[PRESS_L2]); put_axis(i, 5, far[PRESS_R2]);
 }

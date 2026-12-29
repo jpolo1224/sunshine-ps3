@@ -4,4 +4,5 @@ enum Press { PRESS_CROSS, PRESS_CIRCLE, PRESS_SQUARE, PRESS_TRIANGLE, PRESS_L1, 
 // The buttons in the order above and what they do in the same order, by what is on them to begin with: there are as many of
 // one as of the other, and choosing swaps two, so nothing is ever left without a button.
 int button_does(int press);
+int move_with(void);  // 0 the left stick, 1 the D-pad (the stick, which may be broken, does nothing), 2 the two swapped
 void buttons_start(void);  // reads what was kept
