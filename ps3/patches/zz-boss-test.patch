@@ -1,10 +1,10 @@
 Reason: TEST ONLY
 --- a/src/Enemy/bossgesso.cpp
 +++ b/src/Enemy/bossgesso.cpp
-@@ -1497,8 +1497,26 @@
- // a statement block at level 4 in retail. Every spelling that keeps the
- // comparison (`if (inSight() < ...)`, a named f32, `return inSight() < ...`)
- // is expression mode; `if (inSightAngle(...))` alone changes nothing.
+@@ -1628,8 +1628,27 @@
+ // tentacle keeps it for both; direct member stores, set() and a named inner
+ // pointer are inert). c-hs7: getMActor() at every read (+0x10) and the named
+ // source matrix for MTXCopy (two instructions, +8) are kept.
 +extern "C" void port_log(const char* fmt, ...);
 +// TEST ONLY: SMS_BOSS_TEST=1 goes through the whole fight by itself
 +static void bossTest(TBossGesso* b)
@@ -14,17 +14,18 @@ Reason: TEST ONLY
 +	if (!on) return;
 +	gpMarioOriginal->mHealth = 8;
 +	++t;
-+	if (t == 60) { gpMarioOriginal->mPosition.set(b->mPosition.x, b->mPosition.y + 400.0f, b->mPosition.z + 1300.0f); port_log("[boss] Mario by the boss at %d %d %d\n", int(b->mPosition.x), int(b->mPosition.y), int(b->mPosition.z)); }
++	if (t == 60 && b->mAttackMode == 6) { port_log("[boss] out of the crate\n"); b->changeAttackMode(TBossGesso::ASTATE_SINGLE); }
++	if (t == 90) { gpMarioOriginal->mPosition.set(b->mPosition.x, b->mPosition.y + 400.0f, b->mPosition.z + 1300.0f); port_log("[boss] Mario by the boss at %d %d %d\n", int(b->mPosition.x), int(b->mPosition.y), int(b->mPosition.z)); }
 +	if (t == 300) { port_log("[boss] tentacle damage\n"); b->gotTentacleDamage(); }
 +	if (t == 750) { port_log("[boss] eye damage\n"); b->gotEyeDamage(); }
 +	if (t == 1000 || t == 5200 || t == 6400 || t == 7600) { port_log("[boss] beak damage, %d left\n", int(b->mHitPoints)); b->gotBeakDamage(); }
-+	if (t >= 2200 && t < 5000 && (t - 2200) % 400 == 0) { port_log("[boss] attack %d\n", (t - 2200) / 400); b->changeAttackMode((t - 2200) / 400); }
++	if (t >= 2200 && t < 5000 && (t - 2200) % 400 == 0) { port_log("[boss] attack %d\n", (t - 2200) / 400); if ((t - 2200) / 400 != 6) b->changeAttackMode((t - 2200) / 400); }
 +	if (t % 200 == 0) port_log("[boss] %d, mode %d, %d left\n", t, int(b->mAttackMode), int(b->mHitPoints));
 +}
 +
- void TBossGesso::moveObject()
+ void TBossGesso::perform(u32 cue, JDrama::TGraphics* graphics)
  {
-+	bossTest(this);
- 	TLiveActor::moveObject();
- 
- 	if (mSpine->getLatestNerve() == &TNerveBGDie::theNerve())
++	if (cue & CUE_MOVE) bossTest(this);
+ 	if (cue & CUE_CALC_ANIM) {
+ 		if (mBeak->getHolder() != nullptr || tentacleHeld()) {
+ 			if (gpMarioOriginal->mIntendedMag > 0.1f) {
