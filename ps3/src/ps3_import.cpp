@@ -127,24 +127,30 @@ bool copy(const File& from, const std::string& to, const char* text) {
 void packs() {
     const char* const list = USRDIR "/textures/asked.txt";
     std::vector<File> all = usb(false);
+    const size_t outside = all.size();
+    // Language packs also from the console itself, for a player who copies files over the network
+    mkdir(USRDIR "/languages", 0777);
+    for (const char* dir : {USRDIR "/languages", USRDIR "/textures", USRDIR}) for (const File& f : files(dir)) if (!language_of(f.path.substr(f.path.rfind('/') + 1)).empty()) all.push_back(f);
     std::string asked;
     if (FILE* f = fopen(list, "rb")) { char b[2048]; asked.assign(b, fread(b, 1, sizeof b, f)); fclose(f); }
-    for (const File& f : all) {
+    for (size_t i = 0; i < all.size(); i++) {
+        const File& f = all[i]; const bool inside = i >= outside;
         if (!ends(f.path, ".zip")) continue;
         const std::string name = f.path.substr(f.path.rfind('/') + 1), to = USRDIR "/textures/" + name;
         char line[320], say[480];
         struct stat st;
         snprintf(line, sizeof line, "%s %llu\n", name.c_str(), (unsigned long long)f.size);
-        if (!stat(to.c_str(), &st) || asked.find(line) != std::string::npos) continue;
+        if ((!inside && !stat(to.c_str(), &st)) || asked.find(line) != std::string::npos) continue;
         const std::string code = language_of(name);
         if (!code.empty()) {    // asked about once too, whatever the answer: it stays in the options menu
             mkdir(USRDIR "/textures", 0777);
-            snprintf(say, sizeof say, "A language pack was found on the USB drive: %s\n\nInstall it and play in this language? You can change it in the options menu.", language_name(code));
+            snprintf(say, sizeof say, "A language pack was found%s: %s\n\nInstall it and play in this language? You can change it in the options menu.", inside ? "" : " on the USB drive", language_name(code));
             if (ask(say, true)) {
-                if (!language_install(f.path, code)) { ask("The language pack could not be read. Download it again and copy it to the USB drive.", false); continue; }
+                if (!language_install(f.path, code)) { ask("The language pack could not be read. Download it again and copy it once more.", false); continue; }
                 language_choose(code);
             }
             if (FILE* o = fopen(list, "ab")) { fputs(line, o); fclose(o); }
+            asked += line;  // the same pack may lie in two places
             continue;
         }
         snprintf(say, sizeof say, "HD textures found on the USB drive:\n%.100s (%u MB)\n\nCopy them to the console?", name.c_str(), unsigned(f.size >> 20));

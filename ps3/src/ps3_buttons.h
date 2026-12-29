@@ -1,0 +1,7 @@
+// What each button of the controller does (ps3_buttons.cpp; changed on the Controls page of the settings).
+#pragma once
+enum Press { PRESS_CROSS, PRESS_CIRCLE, PRESS_SQUARE, PRESS_TRIANGLE, PRESS_L1, PRESS_R1, PRESS_L2, PRESS_R2, PRESSES };
+// The buttons in the order above and what they do in the same order, by what is on them to begin with: there are as many of
+// one as of the other, and choosing swaps two, so nothing is ever left without a button.
+int button_does(int press);
+void buttons_start(void);  // reads what was kept
