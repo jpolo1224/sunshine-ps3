@@ -4,6 +4,10 @@
   Isle Delfino on your PS3, alone or with up to eight players online
 </p>
 
+<p align="center">
+  <a href="https://discord.gg/RJD3N5F3x9"><b>Join our Discord</b></a> for help, news and feedback
+</p>
+
 This is [sms-pc-port](https://github.com/chasem-dev/sms-pc-port), the PC version of Super Mario Sunshine built on its decompilation, running natively on the PlayStation 3.
 
 ## Features
