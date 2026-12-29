@@ -384,8 +384,24 @@ bool take(const Entry& e, HdPicture& p) {
     fclose(f);
     return ok;
 }
+// Asked before the first new picture, by the thread that makes them: the answer can take long, and the start should not wait for it.
+bool roomToKeep() {
+#ifdef __PPU__
+    static bool asked = false;
+    if (asked) return true;
+    asked = true;
+    u64 all = 0, ours = 0;
+    lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
+    if (!p1 && ours < 400ull << 20) {
+        s_keep = false;
+        port_log("[hd] under 400 MB free: pictures are not kept, and made again each time\n");
+        return false;
+    }
+#endif
+    return true;
+}
 void keep(const Entry& e, const HdPicture& p) {
-    if (!s_keep) return;
+    if (!s_keep || !roomToKeep()) return;
     Header h;
     memcpy(h.magic, kMagic, 8);
     h.stamp = e.stamp; h.size = e.size; h.w = p.w; h.h = p.h; h.levels = p.levels; h.bytes = p.bytes; h.dxt5 = p.dxt5; h.linear = p.linear;
@@ -447,14 +463,6 @@ int packs_open(const char* dir) {
     if (s_entries.empty()) return 0;
     mkdir(s_ready.c_str(), 0777);
     s_keep = true;
-#ifdef __PPU__
-    u64 all = 0, ours = 0;
-    lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
-    if (!p1 && ours < 400ull << 20) {
-        s_keep = false;
-        port_log("[hd] under 400 MB free: pictures are not kept, and made again each time\n");
-    }
-#endif
     pthread_t t;
     pthread_attr_t a;
     pthread_attr_init(&a);
