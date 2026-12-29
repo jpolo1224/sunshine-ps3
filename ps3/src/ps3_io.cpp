@@ -1,4 +1,5 @@
 // Controllers and sound. The port asks SDL for both; these are the few calls it makes, on the PS3's own libraries.
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -66,6 +67,12 @@ void put_button(int i, int button, bool down) {
     if (down) s_last = i;
     send(&e);
 }
+// Stick Sensitivity: behind the game's own dead middle (15 of 100) a push counts for less, by a curve that ends at a full one
+void soften(int& x, int& y) {
+    static const float bend[] = {1.0f, 1.5f, 2.0f, 2.6f}; constexpr float DEAD = 0.15f; const int s = stick_soft(); if (!s) return;
+    const float r = sqrtf(float(x) * x + float(y) * y) / 32767.0f; if (r <= DEAD || r >= 1.0f) return;
+    const float k = (DEAD + (1.0f - DEAD) * powf((r - DEAD) / (1.0f - DEAD), bend[s])) / r; x = int(x * k); y = int(y * k);
+}
 void put_pad(int i) {
     Pad& p = s_pad[i];
     const padData& d = p.data;
@@ -80,7 +87,7 @@ void put_pad(int i) {
     put_button(i, 0, does[PRESS_CROSS]); put_button(i, 1, does[PRESS_CIRCLE]); put_button(i, 2, does[PRESS_SQUARE]); put_button(i, 3, does[PRESS_TRIANGLE]);
     put_button(i, 4, d.BTN_SELECT); put_button(i, 6, d.BTN_START); put_button(i, 7, d.BTN_L3); put_button(i, 8, d.BTN_R3);
     put_button(i, 9, does[PRESS_L1]); put_button(i, 10, does[PRESS_R1]);
-    int x = stick(d.ANA_L_H), y = stick(d.ANA_L_V); bool up = d.BTN_UP, dn = d.BTN_DOWN, left = d.BTN_LEFT, right = d.BTN_RIGHT;
+    int x = stick(d.ANA_L_H), y = stick(d.ANA_L_V), cx = stick(d.ANA_R_H), cy = stick(d.ANA_R_V); soften(x, y); soften(cx, cy); bool up = d.BTN_UP, dn = d.BTN_DOWN, left = d.BTN_LEFT, right = d.BTN_RIGHT;
     if (move_with()) {  // the D-pad pushes the stick all the way; what the stick itself does is nothing, or the D-pad's
         const int h = right - left, v = dn - up, far = h && v ? 23170 : 32767, was_x = x, was_y = y; const bool swapped = move_with() == 2;
         x = h * far; y = v * far;
@@ -88,7 +95,7 @@ void put_pad(int i) {
     }
     put_button(i, 11, up); put_button(i, 12, dn); put_button(i, 13, left); put_button(i, 14, right);
     put_axis(i, 0, x); put_axis(i, 1, y);
-    put_axis(i, 2, stick(d.ANA_R_H)); put_axis(i, 3, stick(d.ANA_R_V));
+    put_axis(i, 2, cx); put_axis(i, 3, cy);
     put_axis(i, 4, far[PRESS_L2]); put_axis(i, 5, far[PRESS_R2]);
 }
 void let_go(int i) {

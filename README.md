@@ -95,7 +95,7 @@ You can switch languages under **Settings > Gameplay > Language**. The change ta
 | Start | Pause |
 | Triangle, while paused | Settings |
 
-You can change what each button does under **Settings > Controls**. **Move With** is there too: it moves Mario with the D-pad instead of the left stick. The menus follow along: the button for Jump also confirms.
+You can change what each button does under **Settings > Controls**. **Move With** is there too: it moves Mario with the D-pad instead of the left stick. **Stick Sensitivity** makes small pushes of the sticks do less. The menus follow along: the button for Jump also confirms.
 
 ## Good to know
 
