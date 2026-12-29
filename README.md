@@ -95,7 +95,7 @@ You can switch languages under **Settings > Gameplay > Language**. The change ta
 | Start | Pause |
 | Triangle, while paused | Settings |
 
-You can change what each button does under **Settings > Controls**.
+You can change what each button does under **Settings > Controls**. The menus follow along: the button for Jump also confirms.
 
 ## Good to know
 
