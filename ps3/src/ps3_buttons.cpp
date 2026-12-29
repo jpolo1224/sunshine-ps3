@@ -1,6 +1,6 @@
 // Choosing what the controller's buttons do. See ps3_buttons.h.
 #include "ps3_buttons.h"
-#include "port_settings.h"
+#include "../../ext/sms-pc-port/src/port_include/port_settings.h"
 #include <cstdio>
 extern "C" void port_log(const char* fmt, ...);
 #ifndef BUTTONS_FILE
