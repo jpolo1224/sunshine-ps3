@@ -74,6 +74,8 @@ The game is in English. German, French, Spanish, Italian, Polish and Brazilian P
 2. Put the zip, as it is, in a folder named `sunshine` on a USB drive.
 3. Start the game with the drive plugged in and choose **Yes** when it asks.
 
+No USB drive at hand? Copy the zip over FTP to `dev_hdd0/game/SMSPS3001/USRDIR/languages/` instead, and start the game.
+
 You can switch languages under **Settings > Gameplay > Language**. The change takes effect the next time you start the game.
 
 ## Controls
@@ -92,6 +94,8 @@ You can switch languages under **Settings > Gameplay > Language**. The change ta
 | R1 | Map (Z) |
 | Start | Pause |
 | Triangle, while paused | Settings |
+
+You can change what each button does under **Settings > Controls**.
 
 ## Good to know
 
