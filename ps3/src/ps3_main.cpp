@@ -64,9 +64,11 @@ void* ps3_game_memory(size_t size) {
     return p;
 }
 
+void parts_last_words();  // ps3_parts.cpp
+static volatile bool s_returned;
 static void* run_game(void*) {
     static Discs d;
-    if (!import_files(&d)) return NULL;
+    if (!import_files(&d)) { s_returned = true; return NULL; }
     port_log("[ps3] %s, disc image %s\n", d.eclipse ? "Eclipse" : "Sunshine", d.disc);
     setenv("SMS_DISC_IMAGE", d.disc, 1);
     setenv("SMS_CODE_MODS", d.eclipse ? "1" : "0", 1);  // Eclipse's code is in the program, and asleep for Sunshine
@@ -81,6 +83,7 @@ static void* run_game(void*) {
     port_log("[ps3] %u KB free, entering the game\n", ps3_free_kb());
     SMS_main();
     port_log("[ps3] the game returned\n");
+    s_returned = true;
     return NULL;
 }
 
@@ -104,5 +107,6 @@ int main(int, char**) {
     pthread_t t;
     if (pthread_create(&t, &a, run_game, NULL) != 0) { port_log("[ps3] cannot start the game's thread\n"); return 1; }
     pthread_join(t, NULL);
+    if (!s_returned) parts_last_words();  // a PS3 ends a thread that does what it may not
     return 0;
 }

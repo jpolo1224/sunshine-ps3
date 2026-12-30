@@ -14,6 +14,10 @@ Part s_parts[PARTS], s_rest;
 Part* s_now = &s_rest;
 uint64_t s_at, s_waited;
 uint32_t s_used;
+// the last objects that began, for the log if the game's thread ends in the middle of one
+enum { LAST = 16 };
+uint32_t s_last[LAST], s_lasts;
+int s_deep;
 // the wait for the drawing is not the object's
 inline void account(Part* next) {
     const uint64_t now = time_base(), waited = gTimeSpent[T_WAITING] + gTimeSpent[T_IDLE];
@@ -25,6 +29,7 @@ inline void account(Part* next) {
 }
 extern "C" void* port_part_begin(void* kind, uint32_t cue) {
     const uint32_t k = uint32_t(uintptr_t(kind)), phase = cue & 1 ? 0 : cue & 2 ? 1 : 2;
+    s_last[s_lasts++ % LAST] = k | phase; s_deep++;
     uint32_t i = (k >> 3) * 3 + phase;
     for (;; i++) {
         Part& p = s_parts[i % PARTS];
@@ -35,7 +40,18 @@ extern "C" void* port_part_begin(void* kind, uint32_t cue) {
         }
     }
 }
-extern "C" void port_part_end(void* before) { account(static_cast<Part*>(before)); }
+extern "C" void port_part_end(void* before) { s_deep--; account(static_cast<Part*>(before)); }
+
+// The game's thread is gone and never came back: what it was in. Kinds as in [parts]; m moves, a animates, d draws.
+void parts_last_words() {
+    static const char kPhase[] = "mad?";
+    char line[400]; int at = 0;
+    for (uint32_t i = 0; i < LAST && i < s_lasts; i++) {
+        const uint32_t v = s_last[(s_lasts - 1 - i) % LAST];
+        at += snprintf(line + at, sizeof line - at, " %x%c", unsigned(v & ~3u), kPhase[v & 3]);
+    }
+    port_log("[ps3] the game's thread stopped: in %x%c, %d deep, %u begun; the last, newest first:%s\n", unsigned(s_now->kind), s_now->kind ? kPhase[s_now->phase] : '-', s_deep, unsigned(s_lasts), at ? line : " none");
+}
 
 void time_parts(uint32_t pictures) {
     static Part sorted[PARTS];
