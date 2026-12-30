@@ -1630,6 +1630,17 @@ static void tellGoop() {
 static std::vector<std::pair<int, int>> s_tour;
 static unsigned s_redCoins;  // debug/red_coins.txt: he gets one in each
 static unsigned s_shines;  // debug/shines.txt: how many of the shines count as collected on the way
+static float s_place[3];  // debug/place.txt: x y z, where he is put once
+static bool s_placed = true;
+static void placeStep() {
+    static uint32_t ready;
+    if (s_placed || !gpMarioOriginal) return;
+    ready = port_warp_ready() ? ready + 1 : 0;
+    if (ready < 240) return;
+    s_placed = true;
+    gpMarioOriginal->mPosition.set(s_place[0], s_place[1], s_place[2]);
+    port_log("[place] put at %.0f %.0f %.0f\n", s_place[0], s_place[1], s_place[2]);
+}
 static void tourStep() {
     static size_t at;
     static uint32_t ready;
@@ -2098,6 +2109,7 @@ static void show(int x, int y, int w, int h) {
     showTexts(pw);
     s_counting = false;
     tourStep();
+    placeStep();
     rsx_show(onDrawing() ? nullptr : port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
     putArrived(); putDepths();
     arenaPicture();
@@ -2380,6 +2392,10 @@ int GXPC_InitAuto(float) {
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/tour.txt", "r")) {
         int area, episode;
         while (fscanf(f, "%d,%d", &area, &episode) == 2) gx::s_tour.emplace_back(area, episode);
+        fclose(f);
+    }
+    if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/place.txt", "r")) {
+        gx::s_placed = fscanf(f, "%f %f %f", &gx::s_place[0], &gx::s_place[1], &gx::s_place[2]) != 3;
         fclose(f);
     }
     if (FILE* f = fopen("/dev_hdd0/game/SMSPS3001/USRDIR/debug/shines.txt", "r")) {
