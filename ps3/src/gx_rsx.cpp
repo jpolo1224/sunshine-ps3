@@ -41,6 +41,7 @@ public:
 };
 class TMario { public: void getCoinRed(); };
 extern TMario* gpMarioOriginal;
+extern float* gpMarioPos;  // where he is
 using namespace gxps3;
 
 namespace gx {
@@ -1634,11 +1635,11 @@ static float s_place[3];  // debug/place.txt: x y z, where he is put once
 static bool s_placed = true;
 static void placeStep() {
     static uint32_t ready;
-    if (s_placed || !gpMarioOriginal) return;
+    if (s_placed || !gpMarioPos) return;
     ready = port_warp_ready() ? ready + 1 : 0;
     if (ready < 240) return;
     s_placed = true;
-    gpMarioOriginal->mPosition.set(s_place[0], s_place[1], s_place[2]);
+    std::copy(s_place, s_place + 3, gpMarioPos);
     port_log("[place] put at %.0f %.0f %.0f\n", s_place[0], s_place[1], s_place[2]);
 }
 static void tourStep() {
