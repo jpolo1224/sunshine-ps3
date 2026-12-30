@@ -1920,6 +1920,43 @@ static Part partOf(int x, int y, int w, int h) {
     return p;
 }
 
+// ---- depth the game reads: Bowser's bath. The drops that make up its water are drawn from above, and how deep the picture
+// is at each spot is how high the water stands there. Copied four bytes to a spot, and handed over when the game asks.
+enum { MOST_DEEP = 128 };
+struct Depths { const void* dest; int n; uint32_t z[MOST_DEEP * MOST_DEEP]; };
+struct DepthsArriving { const void* dest; const uint8_t* from; uint32_t pitch, frame; int n; };
+static Depths s_depths[2];
+static uint32_t s_nextDepths;
+static std::vector<DepthsArriving> s_depthsArriving;
+static void bringDepthBack(const void* dest, int x, int y, int n) {
+    const Part p = partOf(x, y, n, n);
+    const uint32_t pitch = (n * 4 + 63) & ~63u;
+    rsx_room();
+    setTarget(s_packed, pitch, s_noZeta, s_noZetaPitch, n, n);
+    blit(copyFp(6 | 32), true, false, p.x, p.y, p.w, p.h, 0, 0, n, n, n, n);
+    rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
+    rsx_room();
+    if (const uint8_t* from = rsx_bring_back(s_packed, pitch, n, n)) s_depthsArriving.push_back(DepthsArriving{dest, from, pitch, g_displayFrames, n});
+}
+static void putDepths() {
+    size_t left = 0;
+    for (const DepthsArriving& a : s_depthsArriving) {
+        if (a.frame >= g_displayFrames) { s_depthsArriving[left++] = a; continue; }
+        Depths* to = nullptr;
+        for (Depths& d : s_depths) if (d.dest == a.dest) to = &d;
+        if (!to) { to = &s_depths[s_nextDepths++ & 1]; to->dest = nullptr; }
+        for (int y = 0; y < a.n; y++) memcpy(to->z + y * a.n, a.from + y * a.pitch, a.n * 4);
+        to->n = a.n;
+        to->dest = a.dest;
+    }
+    s_depthsArriving.resize(left);
+}
+// Line by line, the depth in the lower 24 bits; none before the first has come
+extern "C" const uint32_t* port_depth_back(const void* dest, int n) {
+    for (const Depths& d : s_depths) if (d.dest == dest && d.n == n) return d.z;
+    return nullptr;
+}
+
 static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     const uint32_t fmt = ((ctrl >> 3) & 1) << 3 | ((ctrl >> 4) & 7), pix = g.bp[BP_PE_CONTROL] & 7;
     const bool half = ctrl >> 9 & 1, depth = pix == 3;
@@ -1959,6 +1996,7 @@ static void copyToTexture(uint32_t ctrl, int x, int y, int w, int h) {
     blit(copyFp(mode), depth, (half || (s_samples && !ofGoop)) && !depth, p.x, p.y, p.w, p.h, 0, 0, ow, oh, ow, oh);
     rsx_reg(NV40TCL_WAIT_FOR_IDLE, 0);
     s_texChanged = true;
+    if (fmt == 6 && depth && !half && w == h && w <= MOST_DEEP) bringDepthBack(g.copyDest, x, y, w);
     if (fmt == 8 && !half && !depth) bringBack(static_cast<uint8_t*>(const_cast<void*>(static_cast<const void*>(g.copyDest))), p.x, p.y, w, h);
     rsx_room();
     efbTarget();
@@ -2061,7 +2099,7 @@ static void show(int x, int y, int w, int h) {
     s_counting = false;
     tourStep();
     rsx_show(onDrawing() ? nullptr : port_irq_check);  // the sound asks the game seven times per 17.5 ms block and must not wait for the screen
-    putArrived();
+    putArrived(); putDepths();
     arenaPicture();
     rsx_room();
     fixedState();

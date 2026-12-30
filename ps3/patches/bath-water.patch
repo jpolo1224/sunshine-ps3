@@ -1,0 +1,25 @@
+Reason: port: the height of Bowser's bath water is read from the graphics chip
+--- a/src/Map/BathWaterManager.cpp
++++ b/src/Map/BathWaterManager.cpp
+@@ -1694,8 +1694,21 @@
+ // in-class body it was dead-stripped out of our object entirely.
+ void TBathWaterMeshRenderer::clearEFB(GXColor, u16, u16, bool) { }
+ 
++#ifdef TARGET_PC
++extern "C" const u32* port_depth_back(const void* dest, int n);  // ps3/src/gx_rsx.cpp
++#endif
+ void TBathWaterMeshRenderer::makeHeightMap(f32 h)
+ {
++#ifdef TARGET_PC
++	// The copy is in the graphics chip's memory: its depth comes from there, a few
++	// pictures late. Until the first is here the water stays as it is.
++	if (const u32* z = port_depth_back(unk800A4, unk800AC))
++		for (int y = 0; y < unk800AC; ++y)
++			for (int x = 0; x < unk800AC; ++x)
++				unk20[x][y].y = h * ((f32)(z[y * unk800AC + x] & 0xFFFFFF)
++				                     * (1.0f / 16777216.0f));
++	return;
++#endif
+ 	// GX_TF_Z24X8 depth texture (unk800AC^2 texels, 0x10000 buf): prerender
+ 	// copies the drop-ball Z-buffer here; makeHeightMap decodes it (raw 4x4
+ 	// GX tile layout: 64B/tile, two u16 planes) into the height field.
