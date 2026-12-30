@@ -1,0 +1,28 @@
+Reason: port: the log says what Mario was doing when the game's thread stops
+--- a/src/Player/MarioMain.cpp
++++ b/src/Player/MarioMain.cpp
+@@ -382,4 +382,24 @@
+ 	} else {
+ 		onFlag(MARIO_FLAG_OCCLUDED);
+ 	}
++}
++
++#ifdef TARGET_PC
++// What he is doing, for the log when the game's thread stops (ps3/src/ps3_parts.cpp)
++extern "C" int port_mario_words(char* out, int size)
++{
++	TMario* m = gpMarioOriginal;
++	if (!m)
++		return 0;
++	TTakeActor* held = m->getHeldObject();
++	TTakeActor* by   = m->getHolder();
++	return snprintf(out, size,
++	                "Mario: status %x before %x, arg %x, step %d, timer %d, animation %d, input %x, holds %x, held by %x, at %d %d %d",
++	                (unsigned)m->mStatus, (unsigned)m->mPrevStatus,
++	                (unsigned)m->mStatusArg, (int)m->mStatusState,
++	                (int)m->mStatusTimer, (int)m->mAnimationId,
++	                (unsigned)m->mInput, held ? (unsigned)held->getActorType() : 0,
++	                by ? (unsigned)by->getActorType() : 0, (int)m->mPosition.x,
++	                (int)m->mPosition.y, (int)m->mPosition.z);
+ }
++#endif

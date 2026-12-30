@@ -42,6 +42,8 @@ extern "C" void* port_part_begin(void* kind, uint32_t cue) {
 }
 extern "C" void port_part_end(void* before) { s_deep--; account(static_cast<Part*>(before)); }
 
+extern "C" int port_mario_words(char* out, int size);  // ps3/patches/mario-words.patch
+
 // The game's thread is gone and never came back: what it was in. Kinds as in [parts]; m moves, a animates, d draws.
 void parts_last_words() {
     static const char kPhase[] = "mad?";
@@ -51,6 +53,7 @@ void parts_last_words() {
         at += snprintf(line + at, sizeof line - at, " %x%c", unsigned(v & ~3u), kPhase[v & 3]);
     }
     port_log("[ps3] the game's thread stopped: in %x%c, %d deep, %u begun; the last, newest first:%s\n", unsigned(s_now->kind), s_now->kind ? kPhase[s_now->phase] : '-', s_deep, unsigned(s_lasts), at ? line : " none");
+    if (port_mario_words(line, sizeof line) > 0) port_log("[ps3] %s\n", line);
 }
 
 void time_parts(uint32_t pictures) {
