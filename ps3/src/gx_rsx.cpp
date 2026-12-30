@@ -1870,6 +1870,8 @@ static void putBack(const Arriving& a) {
         m.whole = true;
         m.refusals = 0;
     }
+    // the game takes all of it away: what is there now is right, however little
+    if (!it->second.whole && a.cleaned.all) { it->second.whole = true; dropTexturesOf(a.dest); }
     if (!it->second.whole) {
         uint32_t had = 0, has = 0;
         for (int y = 0; y < a.h; y++) {

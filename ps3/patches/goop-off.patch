@@ -1,0 +1,23 @@
+Reason: port: a goop layer that the game has switched off or lets fade goes away, whatever was there before
+--- a/src/Map/PollutionCount.cpp
++++ b/src/Map/PollutionCount.cpp
+@@ -769,6 +769,19 @@
+ {
+ 	u32 texSize[2];
+ 
++#ifdef TARGET_PC
++	{
++		// A layer that is off is not drawn, and the copy of the empty picture
++		// takes its goop away at once; one that fades does so by itself. Both
++		// are meant: nothing of the map is put back.
++		const ResTIMG* img = mLayers[layer_index]->mPollutionImage;
++		const bool off     = !mIsLayerEnabled[layer_index];
++		if (off)
++			port_goop_begin(img->width, img->height);
++		if (off || (mLayers[layer_index]->mFlags & TPollutionLayer::FLAG_DECAY))
++			port_goop_cleaned((const u8*)img + img->imageDataOffset, 0, 0xFFFF);
++	}
++#endif
+ 	if (!mIsLayerEnabled[layer_index])
+ 		return;
+ 
