@@ -1,7 +1,49 @@
-Reason: port: the height of Bowser's bath water is read from the graphics chip
+Reason: port: the height of Bowser's bath water is read from the graphics chip, its drops are drawn in one go
 --- a/src/Map/BathWaterManager.cpp
 +++ b/src/Map/BathWaterManager.cpp
-@@ -1694,8 +1694,21 @@
+@@ -1225,6 +1225,18 @@
+ 		                  J3DShape::kVcdVatDLSize);
+ 		GXLoadNrmMtxImm(unk80020, GX_PNMTX0);
+ 		GXSetCurrentMtx(GX_PNMTX0);
++#ifdef TARGET_PC
++		// All drops in one go: the ball's corners are put in their places here.
++		const Vec* corners = (const Vec*)modelData->getVtxPosArray();
++		const u8* ball
++		    = modelData->getShapeNodePointer(0)->getShapeDraw(0)->getDisplayList();
++		GXLoadPosMtxImm(unk80020, GX_PNMTX0);
++		GXClearVtxDesc();
++		GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
++		GXSetVtxDesc(GX_VA_TEX0, GX_DIRECT);
++		GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
++		GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_U8, 7);
++#endif
+ 
+ 		for (int i = 0; i < num; i++) {
+ 			if (!params[i]->isVisible.get())
+@@ -1241,6 +1253,22 @@
+ 				JGeometry::TVec3<f32> pos = d->unk0;
+ 				pos.y += lift;
+ 
++#ifdef TARGET_PC
++				// strips of a place and a texture place each, two bytes both
++				for (const u8* l = ball; *l == GX_TRIANGLESTRIP;) {
++					const int n = l[1] << 8 | l[2];
++					l += 3;
++					GXBegin(GX_TRIANGLESTRIP, GX_VTXFMT0, n);
++					for (int k = 0; k < n; k++, l += 4) {
++						const Vec& v = corners[l[0] << 8 | l[1]];
++						GXPosition3f32(v.x * rad + pos.x, v.y * rad + pos.y,
++						               v.z * rad + pos.z);
++						GXTexCoord2u8(0x40, 0x40);
++					}
++					GXEnd();
++				}
++				continue;
++#endif
+ 				TPosition3f local;
+ 				local.set(rad, 0.0f, 0.0f, pos.x, 0.0f, rad, 0.0f, pos.y, 0.0f,
+ 				          0.0f, rad, pos.z);
+@@ -1694,8 +1722,21 @@
  // in-class body it was dead-stripped out of our object entirely.
  void TBathWaterMeshRenderer::clearEFB(GXColor, u16, u16, bool) { }
  
