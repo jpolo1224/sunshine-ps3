@@ -61,8 +61,9 @@ void buildCopyFp(uint32_t mode, FpCode& out);
 void buildPackFp(float width, FpCode& out);
 void buildPackFourthFp(float width, FpCode& out);
 // The finished screen on its way to the display. FC_SIZE: its size and 1 / it; FC_ALPHA: the power each colour is raised
-// to, and how many times larger it is shown across and down (n); FC_FOG: 0.5 - 0.5 / n for both, where a pixel is all its own
-enum { SHOW_SHARP = 1 /* its pixels stay crisp */, SHOW_FXAA = 2, SHOW_GAMMA = 4 };
+// to, and how many times larger it is shown across and down (n); FC_FOG: 0.5 - 0.5 / n for both, where a pixel is all its own, then
+// how strong the colours are and how far apart light and dark
+enum { SHOW_SHARP = 1 /* its pixels stay crisp */, SHOW_FXAA = 2, SHOW_GAMMA = 4, SHOW_COLOR = 8, SHOW_ALL = 16 };
 void buildShowFp(uint32_t mode, FpCode& out);
 // The value alpha is compared with for a GX comparison and reference, half a step off so that rounding is harmless
 float alphaThreshold(uint32_t func, uint32_t ref);

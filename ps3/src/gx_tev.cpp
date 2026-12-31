@@ -813,6 +813,14 @@ void buildShowFp(uint32_t mode, FpCode& o) {
         f.op2(MUL, B, Y, one(reg(B), 1), one(reg(B), 2));
         f.mad(T, XYZ, reg(E), one(reg(B), 1), reg(T));
     }
+    if (mode & SHOW_COLOR) {
+        f.op2(DP3, L, X, reg(T), grey);
+        f.op2(ADD, A, XYZ, reg(T), neg(one(reg(L), 0)));
+        f.mad(T, XYZ, reg(A), one(num(FC_FOG), 2), one(reg(L), 0));
+        f.op2(ADD, T, XYZ, reg(T), k(-0.5f));
+        f.op2(MUL, T, XYZ, reg(T), one(num(FC_FOG), 3));
+        f.op2(ADD, T, XYZ, reg(T), k(0.5f));
+    }
     if (mode & SHOW_GAMMA) {
         f.op2(MAX, T, XYZ, reg(T), k(1.0f / 4096.0f));  // 0 has no logarithm
         for (int i = 0; i < 3; i++) {

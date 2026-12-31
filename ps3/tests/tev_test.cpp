@@ -267,6 +267,20 @@ static void gammaTest() {
     }
     printf("brightness: %d wrong\n", bad); if (bad) exit(1);
 }
+static void colorTest() {
+    FpCode code; buildShowFp(SHOW_COLOR, code);
+    int bad = 0;
+    for (float sat : {0.0f, 1.0f, 2.0f}) for (float con : {0.5f, 1.0f, 1.5f}) for (int i = 0; i < 256; i++) {
+        FpIn e = {};
+        const float c[4] = {i / 255.0f, (255 - i) / 255.0f, 0.5f, 0.25f}, grey = c[0] * 0.299f + c[1] * 0.587f + c[2] * 0.114f;
+        memcpy(e.tex[0], c, 16);
+        e.num[FC_FOG][2] = sat; e.num[FC_FOG][3] = con;
+        float o[4]; runFp(code, e, o);
+        for (int j = 0; j < 3; j++) if (fabsf(o[j] - (((c[j] - grey) * sat + grey - 0.5f) * con + 0.5f)) > 0.002f) bad++;
+        if (o[3] != 1.0f) bad++;
+    }
+    printf("contrast and saturation: %d wrong\n", bad); if (bad) exit(1);
+}
 // FXAA against the same steps written plainly, and the crisp enlargement against what it is meant to give
 static const int SW = 64, SH = 48;
 static float s_scene[SH][SW];
@@ -295,7 +309,7 @@ static void showTest() {
     for (int scene = 0; scene < 3; scene++) {
         for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++)
             s_scene[y][x] = scene == 0 ? 0.4f : scene == 1 ? (y * 3 > x ? 0.9f : 0.1f) : float((x * 37 + y * 91) % 256) / 255.0f;
-        for (int mode = 0; mode < 8; mode++) {
+        for (int mode = 0; mode < SHOW_ALL; mode++) {
             FpCode code; buildShowFp(mode, code);
             if (code.regs > 12) bad++;
             for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) {
@@ -304,10 +318,12 @@ static void showTest() {
                 const float size[4] = {SW, SH, 1.0f / SW, 1.0f / SH};
                 memcpy(e.num[FC_SIZE], size, 16);
                 e.num[FC_ALPHA][0] = 0.8f; e.num[FC_ALPHA][1] = 1.5f; e.num[FC_ALPHA][2] = 1.0f; e.num[FC_FOG][0] = 0.5f - 0.5f / 1.5f;
+                e.num[FC_FOG][2] = 1.7f; e.num[FC_FOG][3] = 1.2f;
                 float o[4]; runFp(code, e, o);
                 const float u = (x + 0.5f) / SW, v = (y + 0.5f) / SH;
                 float want = mode & SHOW_FXAA ? plainFxaa(u, v) : s_scene[y][x];
                 if (scene == 1 && mode == SHOW_FXAA && x && x < SW - 1) { before += fabsf(s_scene[y][x] - s_scene[y][x - 1]) > 0.5f; after += fabsf(o[0] - s_scene[y][x - 1]) > 0.5f; }
+                if (mode & SHOW_COLOR) want = (want - 0.5f) * 1.2f + 0.5f;  // the scene is grey: its colours stay
                 if (mode & SHOW_GAMMA) want = powf(std::max(want, 1.0f / 4096), 0.8f);
                 if (!(scene == 2 && (mode & SHOW_FXAA)) && fabsf(o[0] - want) > 0.004f) bad++;  // noise falls on both sides of the last test
                 if (o[3] != 1.0f) bad++;
@@ -329,4 +345,4 @@ static void showTest() {
     s_sample = nullptr;
     printf("showing: %d wrong, hard steps on a slanted edge %g before and %g after\n", bad, before, after); if (bad || after >= before) exit(1);
 }
-int main() { packTest(); gammaTest(); showTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }
+int main() { packTest(); gammaTest(); colorTest(); showTest(); fpTests(1, false); fpTests(1, true); fpTests(4, false); fpTests(4, true); vpTests(); puts("ok"); }

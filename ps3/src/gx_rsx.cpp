@@ -2083,8 +2083,8 @@ static void show(int x, int y, int w, int h) {
     int pw = std::min(int(gScreenH * 4 / 3 * s_wide + 0.5f), int(gScreenW));  // its shape, in the middle
     if (gScreenH < 700 || s_post.aspect == 1 || int(gScreenW) - pw < 4) pw = gScreenW;
     const Part p = partOf(x, y, w, h);
-    static FpEntry showFps[8];
-    if (showFps[0].code.words.empty()) for (uint32_t i = 0; i < 8; i++) buildShowFp(i, showFps[i].code);
+    static FpEntry showFps[SHOW_ALL];
+    if (showFps[0].code.words.empty()) for (uint32_t i = 0; i < SHOW_ALL; i++) buildShowFp(i, showFps[i].code);
     rsx_room();
     if (s_samples) {  // the samples become pixels first
         setTarget(s_efb, EFB_PITCH, s_noZeta, s_noZetaPitch, s_pixW, s_pixH);
@@ -2099,7 +2099,10 @@ static void show(int x, int y, int w, int h) {
     num[FC_ALPHA][1] = std::max(1.0f, float(pw) / std::max(1, p.x1 - p.x0));
     num[FC_ALPHA][2] = std::max(1.0f, float(gScreenH) / std::max(1, p.y1 - p.y0));
     for (int i = 0; i < 2; i++) num[FC_FOG][i] = 0.5f - 0.5f / num[FC_ALPHA][1 + i];
-    const uint32_t how = (s_post.filter == 2 ? SHOW_SHARP : 0) | (s_post.fxaa ? SHOW_FXAA : 0) | (s_post.gamma != 1.0f ? SHOW_GAMMA : 0);
+    num[FC_FOG][2] = s_post.saturation;
+    num[FC_FOG][3] = s_post.contrast;
+    const uint32_t how = (s_post.filter == 2 ? SHOW_SHARP : 0) | (s_post.fxaa ? SHOW_FXAA : 0) | (s_post.gamma != 1.0f ? SHOW_GAMMA : 0) |
+                         (s_post.saturation != 1.0f || s_post.contrast != 1.0f ? SHOW_COLOR : 0);
     setTarget(rsx_back_buffer(), gScreenPitch, s_noZeta, s_noZetaPitch, gScreenW, gScreenH);
     clearRect(0, 0, gScreenW, gScreenH, 0xFF000000, 0xFFFFFF, 0xF0);
     const auto present = [&](uint32_t mode) {
@@ -2107,7 +2110,7 @@ static void show(int x, int y, int w, int h) {
              gScreenW, gScreenH, num, true);
     };
     // the first frames use every program, so that an emulator has compiled them by the time a setting is changed
-    if (g_displayFrames < 3) for (uint32_t i = 0; i < 8; i++) if (i != how) present(i);
+    if (g_displayFrames < 3) for (uint32_t i = 0; i < SHOW_ALL; i++) if (i != how) present(i);
     present(how);
     showTexts(pw);
     s_counting = false;

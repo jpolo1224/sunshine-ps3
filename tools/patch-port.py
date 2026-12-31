@@ -435,7 +435,22 @@ edit('platform/gx/src/gx_settings.cpp',
      ('if (v == 1.0f) snprintf(out, n, "Native");', 'if (v == 1.0f) snprintf(out, n, "Native");\n    else if (v == 1.5f) snprintf(out, n, "HD");'),
      ('{"Keep", "Stretch", "Whole Multiples"}', '{"Keep", "Stretch"}'),
      ('{"Bilinear", "Sharp", "Nearest", "FSR 1", "NIS"}', '{"Smooth", "Sharp"}'),
-     ('kFilterCodes[] = {0, 2, 1, 3, 4}', 'kFilterCodes[] = {0, 2}'))
+     ('kFilterCodes[] = {0, 2, 1, 3, 4}', 'kFilterCodes[] = {0, 2}'),
+     ('    BRIGHTNESS,\n', '    BRIGHTNESS,\n    CONTRAST,\n    SATURATION,\n'),
+     ('    listNames(COLOR_SPACE, {', """    static const float kContrast[] = {0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f};
+    static const float kSaturation[] = {0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2.0f};
+    const auto percent = [](float v, char* out, size_t n) { snprintf(out, n, "%d", int(v * 100.0f + 0.5f)); };
+    list(CONTRAST, kContrast, post.contrast, 0.0f, percent);
+    list(SATURATION, kSaturation, post.saturation, 0.0f, percent);
+    listNames(COLOR_SPACE, {"""),
+     ('    case BRIGHTNESS: return nearest(c, post.gamma);\n', '    case BRIGHTNESS: return nearest(c, post.gamma);\n    case CONTRAST: return nearest(c, post.contrast);\n    case SATURATION: return nearest(c, post.saturation);\n'),
+     ('        case BRIGHTNESS: post.gamma = v; break;\n', '        case BRIGHTNESS: post.gamma = v; break;\n        case CONTRAST: post.contrast = v; break;\n        case SATURATION: post.saturation = v; break;\n'),
+     ('        row<COLOR_SPACE>("colorSpace"', """        row<CONTRAST>("contrast", PORT_SETTINGS_PAGE_DISPLAY, 71, "Contrast",
+                      "How far apart light and dark are. 100 is as the game draws it."),
+        row<SATURATION>("saturation", PORT_SETTINGS_PAGE_DISPLAY, 72, "Saturation",
+                        "How strong the colours are. 100 is as the game draws it, 0 is black and white."),
+        row<COLOR_SPACE>("colorSpace\""""))
+edit('platform/gx/src/gx_internal.h', ('    float gamma = 1.0f;\n', '    float gamma = 1.0f;\n    float contrast = 1.0f, saturation = 1.0f;\n'))
 edit('platform/gx/src/gx_settings_extra.cpp', ('numbers({1.0f, 1.2f, 4.0f / 3.0f, 1.75f}', 'numbers({1.0f, 4.0f / 3.0f}'))
 edit('src/port_include/port_settings.h', ('\tPORT_SETTINGS_PAGE_HUD,\n', '\tPORT_SETTINGS_PAGE_HUD,\n\tPORT_SETTINGS_PAGE_ONLINE,\n'),
      ('// The menu\'s view (', 'const PortSetting* ps3_online_settings(int* count);\nconst PortSetting* ps3_language_settings(int* count);\nconst PortSetting* ps3_button_settings(int* count);\n// The menu\'s view ('))
@@ -614,6 +629,18 @@ edit('platform/gx/src/gx_fifo.cpp', ("""                p += 24;
             }
             if (!head && (v >> 16) - 0x80u < 0x40u) { p += 5; avail -= 5; }
 """))
+
+# Vertices that come as they are kept, numbers and colours in the same order, are taken over whole
+edit('platform/gx/src/gx_fifo.cpp', ('    int nops;\n    DecOp ops[16];\n', '    int nops;\n    bool same;\n    DecOp ops[16];\n'),
+     ('    S.nops = nops;\n', """    S.nops = nops;
+    S.same = L.pos.mode && at == lay.stride;
+    for (int i = 0; i < nops; i++)
+        S.same = S.same && ops[i].src == ops[i].dst &&
+                 (ops[i].fn == DecFn(&readVec<1, float, 3, 3, true>) || ops[i].fn == DecFn(&readVec<1, float, 2, 2, true>) ||
+                  ops[i].fn == DecFn(&readClr<1, 5, true>));
+"""),
+     ('    for (int k = 0; k < nops; k++) ops[k].fn(ops[k], p, L.size, out, stride, count);\n',
+      '    if (S.same) memcpy(out, p, size_t(count) * stride);\n    else for (int k = 0; k < nops; k++) ops[k].fn(ops[k], p, L.size, out, stride, count);\n'))
 
 # What changes is noted, so that what was worked out from the rest is kept (ps3/src/gx_changed.h)
 edit('platform/gx/src/gx_fifo.cpp', ('#include "gx_thread.h"\nnamespace gx {', '#include "gx_thread.h"\n#include "gx_changed.h"\nnamespace gx {\nstatic const ChangedBy kChangedBy;'),
