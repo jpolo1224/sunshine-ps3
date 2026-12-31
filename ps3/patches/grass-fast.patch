@@ -1,0 +1,204 @@
+Reason: port: grass is written the way it is drawn, many blades at a time, and patches outside the picture are left out
+--- a/src/MoveBG/MapObjGrass.cpp	2026-12-31 00:22:03
++++ b/src/MoveBG/MapObjGrass.cpp	2026-12-31 00:22:03
+@@ -27,13 +27,103 @@
+ // records align:32 and the 8-byte hole it leaves after sGrassAddTime.
+ static GXColor color_table[] __attribute__((aligned(32)))
+     = { { 0x3C, 0xC8, 0x3C, 0xFF }, { 0x28, 0x64, 0x28, 0xFF } };
++
++#ifdef TARGET_PC
++// Every corner is written as the drawing keeps it, three numbers and a colour,
++// many blades at a time; a patch outside the picture is left out. The far
++// blades' numbers are made whole once, in load: unk70 has a ball around the
++// patch (x, y, z, size) and then x, z and the top of each.
++static f32 sGrassSides[4]; // the picture's, from the projection
++
++static bool GrassInSight(const f32* ball)
++{
++	if (sGrassSides[0] == 0.0f)
++		return true;
++	MtxPtr m    = j3dSys.getViewMtx();
++	const f32 r = ball[3];
++	f32 v[3];
++	for (int i = 0; i < 3; ++i)
++		v[i] = m[i][0] * ball[0] + m[i][1] * ball[1] + m[i][2] * ball[2]
++		       + m[i][3];
++	// sGrassSides: how far to the side and up the picture goes for each step
++	// away, and how long a line across its edge is
++	return v[2] < r
++	       && fabsf(v[0]) * sGrassSides[0] + v[2] < r * sGrassSides[2]
++	       && fabsf(v[1]) * sGrassSides[1] + v[2] < r * sGrassSides[3];
++}
++
++static void GrassSides()
++{
++	f32 p[7];
++	GXGetProjectionv(p);
++	sGrassSides[0] = 0.0f;
++	if (p[0] != 0.0f || p[2] != 0.0f || p[4] != 0.0f)
++		return; // not the usual kind: all is drawn
++	sGrassSides[0] = p[1];
++	sGrassSides[1] = p[3];
++	sGrassSides[2] = sqrtf(p[1] * p[1] + 1.0f);
++	sGrassSides[3] = sqrtf(p[3] * p[3] + 1.0f);
++}
++
++static inline void GrassCorner(f32* p, f32 x, f32 y, f32 z, u32 color)
++{
++	p[0]         = x;
++	p[1]         = y;
++	p[2]         = z;
++	*(u32*)&p[3] = color;
++}
++
++static void GrassBlades(const f32* blade, int count, int top, int z, f32 y,
++                        f32 dx, f32 dz, const f32* swing)
++{
++	const u32 upper = *(const u32*)&color_table[0];
++	const u32 lower = *(const u32*)&color_table[1];
++	int turn        = 0;
++	while (count > 0) {
++		f32 spare[12];
++		f32* p        = spare;
++		const u32 at  = GXPC_Pipe.len;
++		int n         = 1;
++		const bool in = !(at & 7) && at + 48 <= GXPC_Pipe.fast;
++		if (in) {
++			p = (f32*)(GXPC_Pipe.buf + at);
++			n = (GXPC_Pipe.fast - at) / 48;
++			if (n > count)
++				n = count;
++			GXPC_Pipe.len = at + n * 48;
++		}
++		count -= n;
++		for (; n > 0; --n, blade += 3, p += 12) {
++			const f32 bx = blade[0], bz = blade[z];
++			GrassCorner(p, bx - dx, y, bz - dz, lower);
++			GrassCorner(p + 4, bx + swing[turn], blade[top], bz, upper);
++			GrassCorner(p + 8, bx + dx, y, bz + dz, lower);
++			if (++turn == 10)
++				turn = 0;
++		}
++		if (!in)
++			for (int i = 0; i < 12; ++i)
++				GXPC_Put32(((const u32*)spare)[i]);
++	}
++}
++#endif
+ 
+ void TMapObjGrassGroup::drawNear() const
+ {
+ 	if (!shouldDrawNear())
+ 		return;
+ 
++#ifdef TARGET_PC
++	if (!GrassInSight((const f32*)unk70))
++		return;
+ 	GXBegin(GX_TRIANGLES, GX_VTXFMT0, unk68 * 3);
++	GrassBlades(&unk6C[0].x, unk68, 1, 2, mPosition.y,
++	            TMapObjGrassManager::mDrawVec.x,
++	            TMapObjGrassManager::mDrawVec.z, gpMapObjGrassManager->unk20);
++	GXEnd();
++	return;
++#endif
++	GXBegin(GX_TRIANGLES, GX_VTXFMT0, unk68 * 3);
+ 	int iVar7     = 0;
+ 	const Vec& dv = TMapObjGrassManager::mDrawVec;
+ 	for (int i = 0; i < unk68; ++i) {
+@@ -59,7 +149,20 @@
+ 	if (!shouldDrawFar())
+ 		return;
+ 
++#ifdef TARGET_PC
++	if (!GrassInSight((const f32*)unk70))
++		return;
++	f32 swing[10];
++	for (int i = 0; i < 10; ++i)
++		swing[i] = gpMapObjGrassManager->unk24[i];
+ 	GXBegin(GX_TRIANGLES, GX_VTXFMT0, unk68 * 3);
++	GrassBlades((const f32*)unk70 + 4, unk68, 2, 1, (s16)mPosition.y,
++	            TMapObjGrassManager::mDrawVecS16.x,
++	            TMapObjGrassManager::mDrawVecS16.z, swing);
++	GXEnd();
++	return;
++#endif
++	GXBegin(GX_TRIANGLES, GX_VTXFMT0, unk68 * 3);
+ 	int iVar7        = 0;
+ 	const S16Vec& dv = TMapObjGrassManager::mDrawVecS16;
+ 	for (int i = 0; i < unk68; ++i) {
+@@ -103,8 +206,13 @@
+ 	THitActor::load(stream);
+ 	stream >> unk68;
+ 	unk6C = new JGeometry::TVec3<f32>[unk68];
++#ifdef TARGET_PC
++	f32* far = new f32[4 + unk68 * 3];
++	unk70    = (JGeometry::TVec3<s16>*)far;
++#else
+ 	unk70 = new JGeometry::TVec3<s16>[unk68];
+ 	unk74 = new s16[unk68];
++#endif
+ 	// Three named scalars, declared x, z, y: retail's f27/f26/f25 follow that
+ 	// declaration order and a TVec3 costs 24 bytes of frame retail does not have.
+ 	f32 scaleX = mScaling.x * 100.0f;
+@@ -116,12 +224,38 @@
+ 		unk6C[i].z = scaleZ * MsRandF() * 2.0f + mPosition.z - scaleZ;
+ 		unk6C[i].y = scaleY * MsRandF() + mPosition.y + 100.0f;
+ 
++#ifdef TARGET_PC
++		far[4 + i * 3] = (s16)unk6C[i].x;
++		far[5 + i * 3] = (s16)unk6C[i].z;
++		far[6 + i * 3] = (s16)(mPosition.y + unk6C[i].y);
++#else
+ 		unk70[i].x = unk6C[i].x;
+ 		unk70[i].y = mPosition.y;
+ 		unk70[i].z = unk6C[i].z;
+ 
+ 		unk74[i] = mPosition.y + unk6C[i].y;
++#endif
+ 	}
++#ifdef TARGET_PC
++	f32 low = mPosition.y, high = mPosition.y;
++	for (int i = 0; i < unk68; ++i) {
++		const f32 tops[2] = { unk6C[i].y, far[6 + i * 3] };
++		for (int k = 0; k < 2; ++k) {
++			if (tops[k] < low)
++				low = tops[k];
++			if (tops[k] > high)
++				high = tops[k];
++		}
++	}
++	const f32 tall = 0.5f * (high - low);
++	far[0]         = mPosition.x;
++	far[1]         = low + tall;
++	far[2]         = mPosition.z;
++	// and what the wind and the width of a blade add
++	far[3] = sqrtf(scaleX * scaleX + scaleZ * scaleZ + tall * tall)
++	         + TMapObjGrassManager::mSwingWidth + TMapObjGrassManager::mWidth
++	         + 10.0f;
++#endif
+ 
+ 	gpMapObjGrassManager->entryGrassGroup(this, unk68);
+ }
+@@ -169,7 +303,12 @@
+ 	GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+ 	GXClearVtxDesc();
+ 	GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
++#ifdef TARGET_PC
++	GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
++	GrassSides();
++#else
+ 	GXSetVtxDesc(GX_VA_CLR0, GX_INDEX8);
++#endif
+ 	GXSetCurrentMtx(GX_PNMTX0);
+ 	GXSetArray(GX_VA_CLR0, color_table, 4);
+ 	GXSetNumChans(1);
+@@ -198,6 +337,9 @@
+ 
+ void TMapObjGrassManager::initDrawFar() const
+ {
++#ifdef TARGET_PC
++	return; // the same as near
++#endif
+ 	GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_RGBA4, 0);
+ 	GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+ 	GXClearVtxDesc();
